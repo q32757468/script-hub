@@ -23,15 +23,23 @@ import {
   Badge,
   Button,
   Card,
-  DropdownMenu,
+  ContextMenu,
   Icon,
+  MessageHost,
   MetricCard,
   Modal,
+  SplitButton,
+  message,
+  type ContextMenuPosition,
   type DropdownMenuItem,
+  type IconName,
+  type SplitButtonAction,
 } from "./components/ui";
 import { TitleBar } from "./components/TitleBar";
 
 type Page = "tasks" | "files" | "settings";
+type TaskActionKey = "save" | "start" | "stop" | "restart";
+type TaskContextMenuState = ContextMenuPosition & { taskId: string };
 type Confirmation = {
   title: string;
   body: string;
@@ -39,6 +47,15 @@ type Confirmation = {
   label?: string;
 };
 const clone = <T,>(value: T): T => structuredClone(value);
+function formatError(error: unknown): string {
+  if (error instanceof Error) return error.message || String(error);
+  return String(error).replace(/^Error:\s*/, "");
+}
+function missingVariables(task: Task): string[] {
+  return variableNames(task).filter(
+    (name) => !task.variables[name]?.allowEmpty && !task.variables[name]?.value,
+  );
+}
 function App() {
   const [data, setData] = useState<Snapshot>({
     ...emptySnapshot,
@@ -54,11 +71,14 @@ function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const searchToggleRef = useRef<HTMLButtonElement>(null);
   const [working, setWorking] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const busy = working && !isSettingsPage;
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const lastSnapshotErrorRef = useRef("");
+  const lastOutputErrorRef = useRef("");
   const [pendingConfig, setPendingConfig] = useState<Config | null>(null);
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
+  const [taskContextMenu, setTaskContextMenu] =
+    useState<TaskContextMenuState | null>(null);
   const [previewResult, setPreview] = useState<Preview | null>(null);
   const [previewFor, setPreviewFor] = useState("");
   const [previewError, setPreviewError] = useState("");
@@ -75,9 +95,7 @@ function App() {
   const run = taskRuns.find((r) => r.id === chosenRun) ?? latest;
   const running = taskRuns.find((r) => active(r.status));
   const names = draft ? variableNames(draft) : [];
-  const missing = names.filter(
-    (n) => !draft?.variables[n]?.allowEmpty && !draft?.variables[n]?.value,
-  );
+  const missing = draft ? missingVariables(draft) : [];
   const refresh = useCallback(async () => {
     if (!desktop) return emptySnapshot;
     const next = await call<Snapshot>("snapshot");
@@ -110,18 +128,22 @@ function App() {
     setChosenRun("");
     setOutput([]);
   };
-  const work = async (action: () => Promise<void>) => {
-    if (!isSettingsPage) setWorking(true);
-    setError("");
-    setNotice("");
+  const work = async (action: () => Promise<void>, actionKey = "default") => {
+    if (!isSettingsPage) {
+      setWorking(true);
+      setBusyAction(actionKey);
+    }
     try {
       await action();
     } catch (e) {
       if (String(e).includes("CONFIG_CONFLICT"))
         setPendingConfig((current) => current ?? clone(data.config));
-      setError(String(e));
+      message.error(formatError(e));
     } finally {
-      if (!isSettingsPage) setWorking(false);
+      if (!isSettingsPage) {
+        setWorking(false);
+        setBusyAction(null);
+      }
     }
   };
   useEffect(() => {
@@ -129,9 +151,18 @@ function App() {
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        if (!disposed) await refresh();
+        if (!disposed) {
+          await refresh();
+          lastSnapshotErrorRef.current = "";
+        }
       } catch (e) {
-        if (!disposed) setError(String(e));
+        if (!disposed) {
+          const text = formatError(e);
+          if (text !== lastSnapshotErrorRef.current) {
+            lastSnapshotErrorRef.current = text;
+            message.error(text, { key: "snapshot-poll" });
+          }
+        }
       }
       if (!disposed) timer = setTimeout(poll, 1000);
     }
@@ -145,7 +176,7 @@ function App() {
     const timer = setInterval(() => setClock(Date.now()), 1000);
     if (!desktop) return () => clearInterval(timer);
     const unlisten = listen<string>("hub-error", (event) =>
-      setError(event.payload),
+      message.error(formatError(event.payload)),
     );
     return () => {
       clearInterval(timer);
@@ -177,14 +208,24 @@ function App() {
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
+    lastOutputErrorRef.current = "";
     setOutput([]);
     if (taskDialog !== "logs" || !run || !desktop) return;
     async function poll() {
       try {
         const raw = await call<string>("read_output", { runId: run!.id });
-        if (!disposed) setOutput(parseOutput(raw));
+        if (!disposed) {
+          lastOutputErrorRef.current = "";
+          setOutput(parseOutput(raw));
+        }
       } catch (e) {
-        if (!disposed) setError(String(e));
+        if (!disposed) {
+          const text = formatError(e);
+          if (text !== lastOutputErrorRef.current) {
+            lastOutputErrorRef.current = text;
+            message.error(text, { key: "output-poll" });
+          }
+        }
       }
       if (!disposed) timer = setTimeout(poll, 800);
     }
@@ -198,6 +239,10 @@ function App() {
     if (follow && outputRef.current)
       outputRef.current.scrollTop = outputRef.current.scrollHeight;
   }, [output, follow]);
+  useEffect(() => {
+    if (page !== "tasks" || busy || taskDialog || confirm || pendingConfig)
+      setTaskContextMenu(null);
+  }, [page, busy, taskDialog, confirm, pendingConfig]);
   function closeTaskDialog() {
     if (busy) return;
     guarded(() => setTaskDialog(null));
@@ -209,8 +254,6 @@ function App() {
     setPendingConfig(null);
   }, []);
   function openTaskDialog(task: Task, dialog: "edit" | "logs") {
-    setError("");
-    setNotice("");
     loadTask(task);
     setTaskDialog(dialog);
   }
@@ -256,7 +299,9 @@ function App() {
     setDraft(task);
     setBaseline(JSON.stringify(task));
     if (notify)
-      setNotice(running ? "已保存，将在下次运行时生效。" : "任务已保存。");
+      message.success(
+        running ? "已保存，将在下次运行时生效。" : "任务已保存。",
+      );
   }
   function workspacePath(taskId: string) {
     return defaultWorkspacePath(data.root, taskId);
@@ -272,31 +317,83 @@ function App() {
       variables: {},
       autoStart: false,
     };
-    setError("");
-    setNotice("");
     setPage("tasks");
     loadTask(task);
     setTaskDialog("edit");
   }
-  async function duplicateTask() {
-    if (!draft) return;
-    const task = normalizeTask(clone(draft));
+  async function duplicateTask(source: Task) {
+    const task = normalizeTask(clone(source));
     task.id = crypto.randomUUID();
     task.name += "（副本）";
     task.autoStart = false;
-    const oldDefault = workspacePath(draft.id);
+    const oldDefault = workspacePath(source.id);
     if (sameWorkspacePath(data.root, task.workingDirectory, oldDefault))
       task.workingDirectory = workspacePath(task.id);
     await persist({ ...data.config, tasks: [...data.config.tasks, task] });
-    loadTask(task);
-    setNotice("已创建独立任务副本，任务自动启动默认关闭。");
+    message.success("已创建独立任务副本，任务自动启动默认关闭。");
   }
-  async function taskAction(action: string) {
+  function requestDeleteTask(task: Task) {
+    const { outcome, defaultWorkspace } = classifyTaskWorkspaceDeletion(
+      data.root,
+      data.config.tasks,
+      task.id,
+      data.runs,
+    );
+    const bodyByOutcome = {
+      unsaved: `将放弃「${task.name || "新任务"}」的未保存草稿，尚未写入配置或创建工作目录。`,
+      delete: `将删除「${task.name}」的任务定义，并递归删除默认工作目录（${defaultWorkspace}）及其中全部文件；导入文件和运行历史会保留。`,
+      shared: `将删除「${task.name}」的任务定义；因仍有其他任务使用该工作目录，工作目录、导入文件和运行历史均会保留。`,
+      custom: `将删除「${task.name}」的任务定义，自定义工作目录、导入文件和运行历史会保留。`,
+    };
+    setConfirm({
+      title: "删除此任务？",
+      body: bodyByOutcome[outcome],
+      label: "删除任务",
+      action: () =>
+        void work(async () => {
+          await persist({
+            ...data.config,
+            tasks: data.config.tasks.filter((t) => t.id !== task.id),
+          });
+          if (selected === task.id) loadTask(null);
+          message.success("任务已删除。");
+        }, `row:${task.id}:delete`),
+    });
+  }
+  async function runTaskFromList(
+    task: Task,
+    action: "start" | "stop" | "restart",
+  ) {
+    if (action !== "stop") {
+      const missingVars = missingVariables(task);
+      if (missingVars.length > 0) {
+        openTaskDialog(task, "edit");
+        message.warning(`请先填写输入变量：${missingVars.join("、")}`);
+        return;
+      }
+    }
+    await call("run_task", { taskId: task.id, action });
+    await refresh();
+    const successMessages: Record<"start" | "stop" | "restart", string> = {
+      start: `任务「${task.name}」已启动。`,
+      stop: `已发送停止请求：${task.name}。`,
+      restart: `任务「${task.name}」已重启。`,
+    };
+    message.success(successMessages[action]);
+  }
+  async function taskAction(action: "start" | "stop" | "restart") {
     if (!draft) return;
-    if (action !== "stop" && dirty) await saveTask(false);
+    const savedBeforeRun = action !== "stop" && dirty;
+    if (savedBeforeRun) await saveTask(false);
     await call("run_task", { taskId: draft.id, action });
     setChosenRun("");
     await refresh();
+    const successMessages: Record<"start" | "stop" | "restart", string> = {
+      start: savedBeforeRun ? "任务已保存并启动。" : "任务已启动。",
+      stop: "已发送停止请求。",
+      restart: savedBeforeRun ? "任务已保存并重启。" : "任务已重启。",
+    };
+    message.success(successMessages[action]);
   }
   async function chooseDirectory() {
     const path = await call<string | null>("choose_path", { directory: true });
@@ -309,7 +406,7 @@ function App() {
     if (source) {
       await call("import_file", { source, replace });
       await refresh();
-      setNotice(
+      message.success(
         replace ? "文件已替换，原存储路径与引用保持不变。" : "文件已导入。",
       );
     }
@@ -339,74 +436,218 @@ function App() {
       const next = await refresh();
       loadTask(next.config.tasks.find((t) => t.id === selected) ?? null);
       setPendingConfig(null);
-      setNotice("已加载磁盘配置。任务自动启动不会再次触发。");
-    });
+      message.success("已加载磁盘配置。任务自动启动不会再次触发。");
+    }, "reload");
   const totalActive = data.runs.filter((r) => active(r.status)).length;
   const canCreateTask = desktop && !!data.root && !data.configError && !busy;
-  const taskModalBanners = (error || notice) && (
-    <div className="task-modal-banners">
-      {error && (
-        <div className="banner danger" role="alert">
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div className="banner info" role="status">
-          {notice}
-        </div>
-      )}
-    </div>
-  );
-  const taskMenuItems: DropdownMenuItem[] = draft
+  const isNewTask =
+    !!draft && !data.config.tasks.some((task) => task.id === draft.id);
+  const saveDisabled = busy || !dirty || !!data.configError;
+  const startDisabled =
+    busy ||
+    !draft?.name.trim() ||
+    missing.length > 0 ||
+    !!previewError ||
+    !preview?.command.trim() ||
+    !!data.configError ||
+    !!data.runtimeError;
+  const stopDisabled =
+    busy ||
+    !running ||
+    running.status === "stopping" ||
+    running.status === "abnormal";
+  const restartDisabled =
+    busy || !running || missing.length > 0 || running.status === "abnormal";
+
+  const taskActions: Record<
+    TaskActionKey,
+    {
+      label: string;
+      icon: IconName;
+      variant: "primary" | "stop";
+      disabled: boolean;
+      onSelect: () => void;
+    }
+  > = {
+    save: {
+      label: "保存任务",
+      icon: "check",
+      variant: "primary",
+      disabled: saveDisabled,
+      onSelect: () =>
+        void work(async () => {
+          await saveTask();
+          setTaskDialog(null);
+        }, "save"),
+    },
+    start: {
+      label: dirty ? "保存并启动" : "启动任务",
+      icon: "play",
+      variant: "primary",
+      disabled: startDisabled,
+      onSelect: () => void work(() => taskAction("start"), "start"),
+    },
+    stop: {
+      label: running?.status === "stopping" ? "正在停止…" : "停止任务",
+      icon: "stop",
+      variant: "stop",
+      disabled: stopDisabled,
+      onSelect: () => void work(() => taskAction("stop"), "stop"),
+    },
+    restart: {
+      label: dirty ? "保存并重启" : "重启",
+      icon: "refresh",
+      variant: "primary",
+      disabled: restartDisabled,
+      onSelect: () => void work(() => taskAction("restart"), "restart"),
+    },
+  };
+
+  let preferredOrder: TaskActionKey[];
+  if (isNewTask) {
+    preferredOrder = ["save", "start"];
+  } else if (running) {
+    preferredOrder = dirty
+      ? ["save", "restart", "stop"]
+      : ["stop", "restart", "save"];
+  } else {
+    preferredOrder = dirty ? ["save", "start"] : ["start", "save"];
+  }
+
+  const defaultActionId =
+    preferredOrder.find((id) => !taskActions[id].disabled) ?? preferredOrder[0];
+  const menuActionIds = preferredOrder.filter((id) => id !== defaultActionId);
+
+  const activeTaskActionId: TaskActionKey | null =
+    busyAction === "save" ||
+    busyAction === "start" ||
+    busyAction === "stop" ||
+    busyAction === "restart"
+      ? busyAction
+      : null;
+  const shownPrimarySpec = taskActions[activeTaskActionId ?? defaultActionId];
+  const splitPrimaryAction: SplitButtonAction | null = draft
+    ? {
+        label: shownPrimarySpec.label,
+        icon: shownPrimarySpec.icon,
+        variant: shownPrimarySpec.variant,
+        disabled: shownPrimarySpec.disabled,
+        loading: activeTaskActionId !== null,
+        onClick: shownPrimarySpec.onSelect,
+      }
+    : null;
+  const splitMenuItems: DropdownMenuItem[] = draft
+    ? menuActionIds.map((id) => {
+        const spec = taskActions[id];
+        return {
+          id,
+          label: spec.label,
+          icon: spec.icon,
+          variant:
+            id === "stop" ? "stop" : id === "start" ? "primary" : "default",
+          disabled: spec.disabled,
+          onSelect: spec.onSelect,
+        };
+      })
+    : [];
+  const contextTask = taskContextMenu
+    ? (data.config.tasks.find((t) => t.id === taskContextMenu.taskId) ?? null)
+    : null;
+  const contextActiveRun = contextTask
+    ? data.runs.find((r) => r.taskId === contextTask.id && active(r.status))
+    : undefined;
+  const contextMissing = contextTask ? missingVariables(contextTask) : [];
+  const taskContextMenuItems: DropdownMenuItem[] = contextTask
     ? [
+        ...(contextActiveRun
+          ? [
+              {
+                id: "stop",
+                label:
+                  contextActiveRun.status === "stopping"
+                    ? "正在停止…"
+                    : "停止任务",
+                icon: "stop" as const,
+                variant: "stop" as const,
+                disabled:
+                  busy ||
+                  !desktop ||
+                  contextActiveRun.status === "stopping" ||
+                  contextActiveRun.status === "abnormal",
+                onSelect: () =>
+                  void work(
+                    () => runTaskFromList(contextTask, "stop"),
+                    `row:${contextTask.id}:stop`,
+                  ),
+              },
+              {
+                id: "restart",
+                label: "重启任务",
+                icon: "refresh" as const,
+                disabled:
+                  busy ||
+                  !desktop ||
+                  contextMissing.length > 0 ||
+                  contextActiveRun.status === "abnormal" ||
+                  !!data.configError ||
+                  !!data.runtimeError,
+                onSelect: () =>
+                  void work(
+                    () => runTaskFromList(contextTask, "restart"),
+                    `row:${contextTask.id}:restart`,
+                  ),
+              },
+            ]
+          : [
+              {
+                id: "start",
+                label: "运行",
+                icon: "play" as const,
+                variant: "primary" as const,
+                disabled:
+                  busy || !desktop || !!data.configError || !!data.runtimeError,
+                onSelect: () =>
+                  void work(
+                    () => runTaskFromList(contextTask, "start"),
+                    `row:${contextTask.id}:start`,
+                  ),
+              },
+            ]),
         {
-          id: "save",
-          label: "保存任务",
-          icon: "check",
-          disabled: busy || !dirty || !!data.configError,
-          onSelect: () =>
-            void work(async () => {
-              await saveTask();
-              setTaskDialog(null);
-            }),
+          id: "edit",
+          label: "编辑",
+          icon: "edit",
+          dividerBefore: true,
+          disabled: busy,
+          onSelect: () => openTaskDialog(contextTask, "edit"),
         },
-        running
-          ? {
-              id: "stop",
-              label: running.status === "stopping" ? "正在停止…" : "停止任务",
-              icon: "stop",
-              variant: "stop",
-              disabled:
-                busy ||
-                running.status === "stopping" ||
-                running.status === "abnormal",
-              onSelect: () => void work(() => taskAction("stop")),
-            }
-          : {
-              id: "start",
-              label: dirty ? "保存并启动" : "启动任务",
-              icon: "play",
-              variant: "primary",
-              disabled:
-                busy ||
-                !draft.name.trim() ||
-                missing.length > 0 ||
-                !!previewError ||
-                !preview?.command.trim() ||
-                !!data.configError ||
-                !!data.runtimeError,
-              onSelect: () => void work(() => taskAction("start")),
-            },
         {
-          id: "restart",
-          label: "重启",
-          icon: "refresh",
+          id: "logs",
+          label: "查看日志",
+          icon: "terminal",
+          disabled: busy,
+          onSelect: () => openTaskDialog(contextTask, "logs"),
+        },
+        {
+          id: "duplicate",
+          label: "复制",
+          icon: "copy",
+          disabled: busy || !desktop || !!data.configError,
+          onSelect: () =>
+            void work(
+              () => duplicateTask(contextTask),
+              `row:${contextTask.id}:duplicate`,
+            ),
+        },
+        {
+          id: "delete",
+          label: "删除",
+          icon: "trash",
+          variant: "stop",
+          dividerBefore: true,
           disabled:
-            busy ||
-            !running ||
-            missing.length > 0 ||
-            running.status === "abnormal",
-          onSelect: () => void work(() => taskAction("restart")),
+            busy || !desktop || !!contextActiveRun || !!data.configError,
+          onSelect: () => requestDeleteTask(contextTask),
         },
       ]
     : [];
@@ -539,6 +780,7 @@ function App() {
                         void work(async () => {
                           await call("recover_config", { backup: true });
                           await refresh();
+                          message.success("已恢复有效备份配置。");
                         })
                       }
                     >
@@ -556,6 +798,7 @@ function App() {
                               await call("recover_config", { backup: false });
                               await refresh();
                               loadTask(null);
+                              message.success("已新建空配置。");
                             }),
                         })
                       }
@@ -583,6 +826,7 @@ function App() {
                             terminate: false,
                           });
                           await refresh();
+                          message.success("已完成运行实例核查。");
                         })
                       }
                     >
@@ -602,6 +846,7 @@ function App() {
                                 terminate: true,
                               });
                               await refresh();
+                              message.success("已清理并重新核查运行实例。");
                             }),
                         })
                       }
@@ -613,33 +858,6 @@ function App() {
               ))}
             {data.appError && (
               <div className="banner info">{data.appError}</div>
-            )}
-            {error && (
-              <div role="alert" className="banner danger">
-                <span>{error}</span>
-                <Button
-                  size="icon"
-                  className="banner-close"
-                  aria-label="关闭错误"
-                  onClick={() => setError("")}
-                >
-                  <Icon name="close" />
-                </Button>
-              </div>
-            )}
-            {notice && (
-              <div role="status" className="banner success">
-                <Icon name="check" size={16} />
-                <span>{notice}</span>
-                <Button
-                  size="icon"
-                  className="banner-close"
-                  aria-label="关闭提示"
-                  onClick={() => setNotice("")}
-                >
-                  <Icon name="close" />
-                </Button>
-              </div>
             )}
             {page === "tasks" && (
               <>
@@ -681,7 +899,10 @@ function App() {
                 <div className="workspace">
                   <Card className="task-list">
                     <div className="section-title">
-                      <h2>我的任务</h2>
+                      <h2>
+                        我的任务
+                        <span className="task-list-hint">右键任务可管理</span>
+                      </h2>
                       <div
                         className={`task-search${searchOpen ? " expanded" : ""}`}
                       >
@@ -741,11 +962,57 @@ function App() {
                           const latestRun = data.runs.find(
                             (r) => r.taskId === task.id,
                           );
+                          const activeRun = data.runs.find(
+                            (r) => r.taskId === task.id && active(r.status),
+                          );
                           return (
                             <div
                               className="task-row"
                               role="listitem"
                               key={task.id}
+                              data-context-open={
+                                taskContextMenu?.taskId === task.id
+                                  ? "true"
+                                  : undefined
+                              }
+                              onContextMenu={(event) => {
+                                if (
+                                  busy ||
+                                  taskDialog ||
+                                  confirm ||
+                                  pendingConfig
+                                )
+                                  return;
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setTaskContextMenu({
+                                  taskId: task.id,
+                                  x: event.clientX,
+                                  y: event.clientY,
+                                });
+                              }}
+                              onKeyDown={(event) => {
+                                if (
+                                  busy ||
+                                  taskDialog ||
+                                  confirm ||
+                                  pendingConfig
+                                )
+                                  return;
+                                if (
+                                  event.key === "ContextMenu" ||
+                                  (event.shiftKey && event.key === "F10")
+                                ) {
+                                  event.preventDefault();
+                                  const rect =
+                                    event.currentTarget.getBoundingClientRect();
+                                  setTaskContextMenu({
+                                    taskId: task.id,
+                                    x: rect.left + rect.width * 0.6,
+                                    y: rect.top + rect.height / 2,
+                                  });
+                                }
+                              }}
                             >
                               <div className="task-row-content">
                                 <div className="task-row-top">
@@ -785,22 +1052,64 @@ function App() {
                                 </span>
                               </div>
                               <div className="task-row-actions button-row">
-                                <Button
-                                  icon="edit"
-                                  disabled={busy}
-                                  onClick={() => openTaskDialog(task, "edit")}
-                                  aria-label={`编辑 ${task.name}`}
-                                >
-                                  编辑
-                                </Button>
-                                <Button
-                                  icon="terminal"
-                                  disabled={busy}
-                                  onClick={() => openTaskDialog(task, "logs")}
-                                  aria-label={`查看 ${task.name} 的日志`}
-                                >
-                                  查看日志
-                                </Button>
+                                {activeRun ? (
+                                  <Button
+                                    icon="stop"
+                                    variant="stop"
+                                    loading={
+                                      busyAction === `row:${task.id}:stop`
+                                    }
+                                    disabled={
+                                      busy ||
+                                      !desktop ||
+                                      activeRun.status === "stopping" ||
+                                      activeRun.status === "abnormal"
+                                    }
+                                    title={
+                                      activeRun.status === "abnormal"
+                                        ? "存在异常运行实例，请先核查"
+                                        : undefined
+                                    }
+                                    aria-label={`停止 ${task.name}`}
+                                    onClick={() =>
+                                      void work(
+                                        () => runTaskFromList(task, "stop"),
+                                        `row:${task.id}:stop`,
+                                      )
+                                    }
+                                  >
+                                    {activeRun.status === "stopping"
+                                      ? "停止中…"
+                                      : "停止"}
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    icon="play"
+                                    loading={
+                                      busyAction === `row:${task.id}:start`
+                                    }
+                                    disabled={
+                                      busy ||
+                                      !desktop ||
+                                      !!data.configError ||
+                                      !!data.runtimeError
+                                    }
+                                    title={
+                                      !desktop
+                                        ? "请在桌面应用中使用此功能"
+                                        : undefined
+                                    }
+                                    aria-label={`运行 ${task.name}`}
+                                    onClick={() =>
+                                      void work(
+                                        () => runTaskFromList(task, "start"),
+                                        `row:${task.id}:start`,
+                                      )
+                                    }
+                                  >
+                                    运行
+                                  </Button>
+                                )}
                               </div>
                             </div>
                           );
@@ -899,6 +1208,7 @@ function App() {
                                         fileId: file.id,
                                       });
                                       await refresh();
+                                      message.success("文件已删除。");
                                     }),
                                 })
                               }
@@ -948,12 +1258,17 @@ function App() {
                       disabled={!desktop || !!data.configError}
                       onChange={(event) => {
                         const launchAtLogin = event.currentTarget.checked;
-                        void work(() =>
-                          persist({
+                        void work(async () => {
+                          await persist({
                             ...data.config,
                             settings: { launchAtLogin },
-                          }),
-                        );
+                          });
+                          message.success(
+                            launchAtLogin
+                              ? "已开启应用开机启动。"
+                              : "已关闭应用开机启动。",
+                          );
+                        }, "launchAtLogin");
                       }}
                     />
                   </label>
@@ -1077,60 +1392,7 @@ function App() {
                   {dirty && <span className="unsaved">未保存</span>}
                 </h2>
               </div>
-              <div className="button-row">
-                <Button
-                  icon="copy"
-                  title="复制为独立任务"
-                  disabled={busy || !draft.name}
-                  onClick={() => void work(duplicateTask)}
-                >
-                  复制
-                </Button>
-                <Button
-                  icon="trash"
-                  size="icon"
-                  variant="subtle-danger"
-                  aria-label="删除任务"
-                  disabled={busy || !!running}
-                  onClick={() => {
-                    const savedTask = data.config.tasks.find(
-                      (t) => t.id === draft.id,
-                    );
-                    const { outcome, defaultWorkspace } =
-                      classifyTaskWorkspaceDeletion(
-                        data.root,
-                        data.config.tasks,
-                        draft.id,
-                        data.runs,
-                      );
-                    const taskLabel = savedTask?.name || draft.name || "新任务";
-                    const bodyByOutcome = {
-                      unsaved: `将放弃「${taskLabel}」的未保存草稿，尚未写入配置或创建工作目录。`,
-                      delete: `将删除「${taskLabel}」的任务定义，并递归删除默认工作目录（${defaultWorkspace}）及其中全部文件；导入文件和运行历史会保留。`,
-                      shared: `将删除「${taskLabel}」的任务定义；因仍有其他任务使用该工作目录，工作目录、导入文件和运行历史均会保留。`,
-                      custom: `将删除「${taskLabel}」的任务定义，自定义工作目录、导入文件和运行历史会保留。`,
-                    };
-                    setConfirm({
-                      title: "删除此任务？",
-                      body: bodyByOutcome[outcome],
-                      label: "删除任务",
-                      action: () =>
-                        void work(async () => {
-                          if (savedTask)
-                            await persist({
-                              ...data.config,
-                              tasks: data.config.tasks.filter(
-                                (t) => t.id !== savedTask.id,
-                              ),
-                            });
-                          setTaskDialog(null);
-                        }),
-                    });
-                  }}
-                />
-              </div>
             </div>
-            {taskModalBanners}
             <div className="editor-body">
               <div className="form-grid">
                 <label className="field">
@@ -1368,7 +1630,9 @@ function App() {
                   />
                   <Button
                     icon="files"
-                    onClick={() => void work(chooseDirectory)}
+                    loading={busyAction === "chooseDir"}
+                    disabled={busy}
+                    onClick={() => void work(chooseDirectory, "chooseDir")}
                   >
                     选择
                   </Button>
@@ -1495,13 +1759,16 @@ function App() {
               <Button disabled={busy} onClick={closeTaskDialog}>
                 取消
               </Button>
-              <DropdownMenu
-                label="任务操作"
-                variant="primary"
-                disabled={busy}
-                active={taskDialog === "edit" && !confirm && !pendingConfig}
-                items={taskMenuItems}
-              />
+              {splitPrimaryAction && (
+                <SplitButton
+                  primaryAction={splitPrimaryAction}
+                  items={splitMenuItems}
+                  menuLabel="其他任务操作"
+                  triggerAriaLabel="展开其他任务操作"
+                  menuDisabled={busy}
+                  active={taskDialog === "edit" && !confirm && !pendingConfig}
+                />
+              )}
             </div>
           </section>
         )}
@@ -1521,27 +1788,28 @@ function App() {
                       await navigator.clipboard.writeText(
                         output.map((o) => o.text).join(""),
                       );
-                      setNotice("已复制本次运行输出。");
-                    })
+                      message.success("已复制本次运行输出。");
+                    }, "copyOutput")
                   }
                 >
                   复制
                 </Button>
                 <Button
+                  loading={busyAction === "clearOutput"}
                   disabled={busy || !run}
                   onClick={() =>
                     void work(async () => {
                       await call("clear_output", { runId: run!.id });
                       setOutput([]);
                       await refresh();
-                    })
+                      message.success("已清空本次运行输出。");
+                    }, "clearOutput")
                   }
                 >
                   清空本次
                 </Button>
               </div>
             </div>
-            {taskModalBanners}
             <div className="output-body">
               <div className="output-toolbar">
                 <select
@@ -1606,6 +1874,7 @@ function App() {
                           terminate: false,
                         });
                         await refresh();
+                        message.success("已完成运行实例核查。");
                       })
                     }
                   >
@@ -1625,6 +1894,7 @@ function App() {
                               terminate: true,
                             });
                             await refresh();
+                            message.success("已清理并重新核查运行实例。");
                           }),
                       })
                     }
@@ -1684,6 +1954,7 @@ function App() {
                           });
                           await refresh();
                           setOutput([]);
+                          message.success("已清除全部运行历史。");
                         }),
                     })
                   }
@@ -1753,11 +2024,16 @@ function App() {
               <Button disabled={busy} onClick={() => setPendingConfig(null)}>
                 取消
               </Button>
-              <Button disabled={busy || totalActive > 0} onClick={reload}>
+              <Button
+                loading={busyAction === "reload"}
+                disabled={busy || totalActive > 0}
+                onClick={reload}
+              >
                 加载磁盘版本
               </Button>
               <Button
                 variant="primary"
+                loading={busyAction === "overwrite"}
                 disabled={busy}
                 onClick={() =>
                   void work(async () => {
@@ -1767,8 +2043,8 @@ function App() {
                     if (task) loadTask(task);
                     else if (taskDialog) setTaskDialog(null);
                     setPendingConfig(null);
-                    setNotice("已备份磁盘版本并保存配置。");
-                  })
+                    message.success("已备份磁盘版本并保存配置。");
+                  }, "overwrite")
                 }
               >
                 备份并覆盖
@@ -1777,6 +2053,17 @@ function App() {
           </>
         )}
       </Modal>
+      <ContextMenu
+        position={
+          contextTask && taskContextMenu
+            ? { x: taskContextMenu.x, y: taskContextMenu.y }
+            : null
+        }
+        items={taskContextMenuItems}
+        label={contextTask ? `${contextTask.name} 操作菜单` : "任务操作菜单"}
+        onClose={() => setTaskContextMenu(null)}
+      />
+      <MessageHost />
     </div>
   );
 }

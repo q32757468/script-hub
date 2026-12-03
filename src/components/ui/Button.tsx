@@ -7,7 +7,10 @@ type ButtonVariant =
 type ButtonSize = "default" | "page" | "icon" | "text";
 
 const buttonBase =
-  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] border text-[13px] leading-[1.5] transition-[background,border-color,box-shadow] duration-150 focus-visible:outline-[3px] focus-visible:outline-blue/40 focus-visible:outline-offset-[3px] disabled:cursor-not-allowed disabled:opacity-45 enabled:active:translate-y-px";
+  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] border text-[13px] leading-[1.5] transition-[background,border-color,box-shadow] duration-150 focus-visible:outline-[3px] focus-visible:outline-blue/40 focus-visible:outline-offset-[3px] enabled:active:translate-y-px";
+
+const buttonDisabledState = "disabled:cursor-not-allowed disabled:opacity-45";
+const buttonLoadingState = "disabled:cursor-wait disabled:opacity-85";
 
 const buttonHover =
   "enabled:hover:border-blue-border enabled:hover:bg-white enabled:hover:shadow-[0_2px_7px] enabled:hover:shadow-blue/4";
@@ -39,23 +42,32 @@ const buttonSizes: Record<ButtonSize, string> = {
 
 export type ButtonProps = ComponentProps<"button"> & {
   icon?: IconName;
+  loading?: boolean;
   size?: ButtonSize;
   variant?: ButtonVariant;
 };
 
 export function Button({
   icon,
+  loading = false,
+  disabled = false,
   size = "default",
   variant = "default",
   className,
   children,
   ...props
 }: ButtonProps) {
+  const iconName = loading ? "loader" : icon;
+  const busyState = loading || Boolean(props["aria-busy"]);
   return (
     <button
       {...props}
+      disabled={disabled || loading}
+      aria-busy={busyState || undefined}
+      data-loading={busyState ? "true" : undefined}
       className={classes(
         buttonBase,
+        busyState ? buttonLoadingState : buttonDisabledState,
         size === "icon"
           ? iconButtonVariants[variant === "text" ? "default" : variant]
           : buttonVariants[variant],
@@ -63,7 +75,13 @@ export function Button({
         className,
       )}
     >
-      {icon && <Icon name={icon} size={15} />}
+      {iconName && (
+        <Icon
+          name={iconName}
+          size={15}
+          className={loading ? "animate-spin" : undefined}
+        />
+      )}
       {children}
     </button>
   );

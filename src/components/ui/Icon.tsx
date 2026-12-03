@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { classes } from "./classNames";
 
 export type IconName =
   | "tasks"
@@ -17,7 +18,8 @@ export type IconName =
   | "check"
   | "close"
   | "clock"
-  | "chevron-down";
+  | "chevron-down"
+  | "loader";
 
 const iconPaths: Record<IconName, ReactNode> = {
   tasks: (
@@ -79,9 +81,23 @@ const iconPaths: Record<IconName, ReactNode> = {
     </>
   ),
   "chevron-down": <path d="m6 9 6 6 6-6" />,
+  loader: (
+    <>
+      <circle cx="12" cy="12" r="9" opacity="0.28" strokeWidth="2" />
+      <path d="M21 12a9 9 0 0 0-9-9" strokeWidth="2" />
+    </>
+  ),
 };
 
-export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
+export function Icon({
+  name,
+  size = 18,
+  className,
+}: {
+  name: IconName;
+  size?: number;
+  className?: string;
+}) {
   return (
     <svg
       width={size}
@@ -93,6 +109,7 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
+      className={classes("shrink-0", className)}
     >
       {iconPaths[name]}
     </svg>
