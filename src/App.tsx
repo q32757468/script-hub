@@ -9,6 +9,9 @@ import {
   normalizeTask,
   duration,
   dateTime,
+  defaultWorkspacePath,
+  sameWorkspacePath,
+  classifyTaskWorkspaceDeletion,
   type Config,
   type Task,
   type Part,
@@ -213,10 +216,22 @@ function App() {
     else action();
   }
   async function persist(config: Config, overwrite = false) {
+    const removedSelected =
+      !!selected &&
+      data.config.tasks.some((t) => t.id === selected) &&
+      !config.tasks.some((t) => t.id === selected);
     try {
       await call("save_config", { config, overwrite });
     } catch (e) {
-      if (String(e).includes("CONFIG_CONFLICT")) setPendingConfig(config);
+      if (String(e).includes("CONFIG_CONFLICT")) {
+        setPendingConfig(config);
+      } else if (removedSelected) {
+        const latest = await refresh();
+        if (!latest.config.tasks.some((t) => t.id === selected)) {
+          setTaskDialog(null);
+          setPendingConfig(null);
+        }
+      }
       throw e;
     }
     await refresh();
@@ -234,8 +249,7 @@ function App() {
     setNotice(running ? "已保存，将在下次运行时生效。" : "任务已保存。");
   }
   function workspacePath(taskId: string) {
-    const separator = data.root.includes("\\") ? "\\" : "/";
-    return `${data.root}${separator}workspaces${separator}${taskId}`;
+    return defaultWorkspacePath(data.root, taskId);
   }
   function newTask() {
     const id = crypto.randomUUID();
@@ -261,7 +275,7 @@ function App() {
     task.name += "（副本）";
     task.autoStart = false;
     const oldDefault = workspacePath(draft.id);
-    if (task.workingDirectory === oldDefault)
+    if (sameWorkspacePath(data.root, task.workingDirectory, oldDefault))
       task.workingDirectory = workspacePath(task.id);
     await persist({ ...data.config, tasks: [...data.config.tasks, task] });
     loadTask(task);
@@ -855,12 +869,11 @@ function App() {
                       disabled={!desktop || !!data.configError}
                       onChange={(event) => {
                         const launchAtLogin = event.currentTarget.checked;
-                        void work(
-                          () =>
-                            persist({
-                              ...data.config,
-                              settings: { launchAtLogin },
-                            }),
+                        void work(() =>
+                          persist({
+                            ...data.config,
+                            settings: { launchAtLogin },
+                          }),
                         );
                       }}
                     />
@@ -1010,24 +1023,41 @@ function App() {
                   variant="subtle-danger"
                   aria-label="删除任务"
                   disabled={busy || !!running}
-                  onClick={() =>
+                  onClick={() => {
+                    const savedTask = data.config.tasks.find(
+                      (t) => t.id === draft.id,
+                    );
+                    const { outcome, defaultWorkspace } =
+                      classifyTaskWorkspaceDeletion(
+                        data.root,
+                        data.config.tasks,
+                        draft.id,
+                        data.runs,
+                      );
+                    const taskLabel = savedTask?.name || draft.name || "新任务";
+                    const bodyByOutcome = {
+                      unsaved: `将放弃「${taskLabel}」的未保存草稿，尚未写入配置或创建工作目录。`,
+                      delete: `将删除「${taskLabel}」的任务定义，并递归删除默认工作目录（${defaultWorkspace}）及其中全部文件；导入文件和运行历史会保留。`,
+                      shared: `将删除「${taskLabel}」的任务定义；因仍有其他任务使用该工作目录，工作目录、导入文件和运行历史均会保留。`,
+                      custom: `将删除「${taskLabel}」的任务定义，自定义工作目录、导入文件和运行历史会保留。`,
+                    };
                     setConfirm({
                       title: "删除此任务？",
-                      body: `将删除「${draft.name || "新任务"}」的任务定义，导入文件和运行历史会保留。`,
+                      body: bodyByOutcome[outcome],
                       label: "删除任务",
                       action: () =>
                         void work(async () => {
-                          if (data.config.tasks.some((t) => t.id === draft.id))
+                          if (savedTask)
                             await persist({
                               ...data.config,
                               tasks: data.config.tasks.filter(
-                                (t) => t.id !== draft.id,
+                                (t) => t.id !== savedTask.id,
                               ),
                             });
                           setTaskDialog(null);
                         }),
-                    })
-                  }
+                    });
+                  }}
                 />
               </div>
             </div>
@@ -1705,6 +1735,7 @@ function App() {
                     await persist(config, true);
                     const task = config.tasks.find((t) => t.id === selected);
                     if (task) loadTask(task);
+                    else if (taskDialog) setTaskDialog(null);
                     setPendingConfig(null);
                     setNotice("已备份磁盘版本并保存配置。");
                   })

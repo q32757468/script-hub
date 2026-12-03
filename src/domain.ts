@@ -103,6 +103,61 @@ export function duration(run: Run, now = Date.now()): string {
 export const dateTime = (t: number) =>
   new Date(t).toLocaleString("zh-CN", { hour12: false });
 
+export function defaultWorkspacePath(root: string, taskId: string): string {
+  const separator = root.includes("\\") ? "\\" : "/";
+  const trimmed = root.replace(/[\\/]+$/, "");
+  return `${trimmed}${separator}workspaces${separator}${taskId}`;
+}
+
+export function sameWorkspacePath(root: string, a: string, b: string): boolean {
+  const windows = root.includes("\\") || /^[A-Za-z]:/.test(root);
+  const normalize = (value: string) => {
+    const unified = value.trim().replace(/[\\/]+/g, "/");
+    const trimmed =
+      unified === "/" || /^[A-Za-z]:\/$/.test(unified)
+        ? unified
+        : unified.replace(/\/+$/, "");
+    return windows ? trimmed.toLowerCase() : trimmed;
+  };
+  return normalize(a) === normalize(b);
+}
+
+export type WorkspaceDeleteOutcome = "unsaved" | "delete" | "shared" | "custom";
+
+export function classifyTaskWorkspaceDeletion(
+  root: string,
+  tasks: Task[],
+  taskId: string,
+  runs: Run[] = [],
+): { outcome: WorkspaceDeleteOutcome; defaultWorkspace: string } {
+  const defaultWorkspace = defaultWorkspacePath(root, taskId);
+  const saved = tasks.find((t) => t.id === taskId);
+  if (!saved) return { outcome: "unsaved", defaultWorkspace };
+  if (!sameWorkspacePath(root, saved.workingDirectory, defaultWorkspace))
+    return { outcome: "custom", defaultWorkspace };
+  const shared =
+    tasks.some(
+      (t) =>
+        t.id !== saved.id &&
+        sameWorkspacePath(root, t.workingDirectory, defaultWorkspace),
+    ) ||
+    runs.some(
+      (r) =>
+        active(r.status) &&
+        (sameWorkspacePath(
+          root,
+          r.snapshot.workingDirectory,
+          defaultWorkspace,
+        ) ||
+          sameWorkspacePath(
+            root,
+            r.preview.workingDirectory,
+            defaultWorkspace,
+          )),
+    );
+  return { outcome: shared ? "shared" : "delete", defaultWorkspace };
+}
+
 export function parseOutput(raw: string): Output[] {
   return raw
     .split("\n")

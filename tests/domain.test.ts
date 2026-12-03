@@ -6,6 +6,10 @@ import {
   active,
   duration,
   parseOutput,
+  defaultWorkspacePath,
+  sameWorkspacePath,
+  classifyTaskWorkspaceDeletion,
+  type Run,
   type Task,
 } from "../src/domain.ts";
 const task: Task = {
@@ -81,4 +85,84 @@ test("an incomplete output record does not hide the rest of the run", () => {
   assert.equal(output[0].text, "readable");
   assert.equal(output[1].stream, "stderr");
   assert.match(output[1].text, /损坏/);
+});
+
+test("workspace path matching and deletion classification handle default, shared, custom, and unsaved tasks", () => {
+  const winRoot = "C:\\Users\\alice\\.script-hub";
+  const defaultDir = defaultWorkspacePath(winRoot, "t1");
+  assert.equal(defaultDir, "C:\\Users\\alice\\.script-hub\\workspaces\\t1");
+  assert.equal(
+    sameWorkspacePath(
+      winRoot,
+      "c:/users/alice/.script-hub/workspaces/t1/",
+      defaultDir,
+    ),
+    true,
+  );
+  assert.equal(
+    sameWorkspacePath("/home/alice/.script-hub", "/tmp/Work", "/tmp/work"),
+    false,
+  );
+
+  const savedDefault: Task = {
+    ...task,
+    id: "t1",
+    workingDirectory: defaultDir,
+  };
+  const savedCustom: Task = {
+    ...task,
+    id: "t2",
+    workingDirectory: "D:\\Projects\\app",
+  };
+  const sharedHolder: Task = {
+    ...task,
+    id: "t3",
+    workingDirectory: "c:/users/alice/.script-hub/workspaces/t1",
+  };
+
+  assert.equal(
+    classifyTaskWorkspaceDeletion(winRoot, [savedDefault], "unsaved-id")
+      .outcome,
+    "unsaved",
+  );
+  assert.equal(
+    classifyTaskWorkspaceDeletion(winRoot, [savedDefault, savedCustom], "t1")
+      .outcome,
+    "delete",
+  );
+  assert.equal(
+    classifyTaskWorkspaceDeletion(winRoot, [savedDefault, savedCustom], "t2")
+      .outcome,
+    "custom",
+  );
+  assert.equal(
+    classifyTaskWorkspaceDeletion(winRoot, [savedDefault, sharedHolder], "t1")
+      .outcome,
+    "shared",
+  );
+
+  const activeRun = {
+    id: "r1",
+    taskId: "t2",
+    taskName: "other",
+    snapshot: { ...savedCustom, workingDirectory: defaultDir },
+    preview: {
+      command: "echo",
+      workingDirectory: defaultDir,
+      environment: {},
+    },
+    status: "running",
+    startedAt: 1,
+    endedAt: null,
+    exitCode: null,
+    pid: 1,
+    message: null,
+    truncated: false,
+  } satisfies Run;
+  assert.equal(
+    classifyTaskWorkspaceDeletion(winRoot, [savedDefault, savedCustom], "t1", [
+      activeRun,
+    ]).outcome,
+    "shared",
+  );
 });

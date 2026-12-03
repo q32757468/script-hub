@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -203,8 +203,44 @@ impl Hub {
             return Err("请通过文件管理修改导入文件".into());
         }
         self.store.save(&config, overwrite)?;
-        self.config = config;
-        Ok(())
+        let previous_tasks = std::mem::replace(&mut self.config, config).tasks;
+        self.cleanup_removed_workspaces(&previous_tasks)
+    }
+    fn cleanup_removed_workspaces(&self, previous_tasks: &[Task]) -> Result<()> {
+        let mut errors = Vec::new();
+        for task in previous_tasks {
+            if self.config.tasks.iter().any(|t| t.id == task.id) {
+                continue;
+            }
+            let workspace = self.store.root.join("workspaces").join(&task.id);
+            if !same_path(Path::new(&task.working_directory), &workspace) {
+                continue;
+            }
+            let in_use = self
+                .config
+                .tasks
+                .iter()
+                .any(|t| same_path(Path::new(&t.working_directory), &workspace))
+                || self.runs.iter().any(|r| {
+                    active(&r.status)
+                        && (same_path(Path::new(&r.snapshot.working_directory), &workspace)
+                            || same_path(Path::new(&r.preview.working_directory), &workspace))
+                });
+            if in_use {
+                continue;
+            }
+            if let Err(e) = remove_workspace_dir(&workspace) {
+                errors.push(format!("「{}」（{}）：{e}", task.name, workspace.display()));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "任务已删除，但无法删除默认工作目录：{}",
+                errors.join("；")
+            ))
+        }
     }
     pub fn reload(&mut self) -> Result<()> {
         self.require_stopped()?;
@@ -668,6 +704,56 @@ fn prune(hub: &mut Hub, task_id: &str) {
     }
 }
 
+fn same_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let norm = |p: &Path| {
+            p.components()
+                .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+                .collect::<Vec<_>>()
+        };
+        if norm(a) == norm(b) {
+            return true;
+        }
+    }
+    let is_symlink = |p: &Path| {
+        fs::symlink_metadata(p)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+    };
+    if !is_symlink(a)
+        && !is_symlink(b)
+        && let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b))
+    {
+        return ca == cb;
+    }
+    false
+}
+
+fn remove_workspace_dir(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                // Only unlink a symlinked slot; never traverse into external targets.
+                #[cfg(windows)]
+                let res = fs::remove_dir(path).or_else(|_| fs::remove_file(path));
+                #[cfg(not(windows))]
+                let res = fs::remove_file(path);
+                res.map_err(|e| e.to_string())
+            } else if meta.is_dir() {
+                fs::remove_dir_all(path).map_err(|e| e.to_string())
+            } else {
+                Ok(())
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn read_output(shared: Shared, run_id: String, stream: &str, mut reader: Box<dyn Read + Send>) {
     let mut buf = [0; 8192];
     let mut pending = Vec::new();
@@ -1069,5 +1155,182 @@ mod tests {
         recovered.cleanup(&id, true).unwrap();
         assert_eq!(recovered.runs[0].status, "interrupted");
         f.wait();
+    }
+
+    fn test_task(id: &str, working_directory: PathBuf) -> Task {
+        Task {
+            id: id.into(),
+            name: format!("任务-{id}"),
+            command: Command::Direct {
+                text: "echo test".into(),
+            },
+            working_directory: working_directory.to_string_lossy().into(),
+            environment: BTreeMap::new(),
+            variables: BTreeMap::new(),
+            auto_start: false,
+        }
+    }
+
+    #[test]
+    fn deleting_task_removes_non_empty_default_workspace_only_after_commit() {
+        let f = Fixture::new("echo test");
+        let custom_dir = f.root.join("custom-dir");
+        fs::create_dir_all(&custom_dir).unwrap();
+        fs::write(custom_dir.join("keep.txt"), "custom").unwrap();
+
+        let ws_a = f.root.join("workspaces").join("default-a");
+        let ws_b = f.root.join("workspaces").join("default-b");
+        {
+            let mut hub = f.shared.0.lock().unwrap();
+            let mut config = hub.config.clone();
+            config.tasks.push(test_task("default-a", ws_a.clone()));
+            config.tasks.push(test_task("default-b", ws_b.clone()));
+            config.tasks.push(test_task("custom-c", custom_dir.clone()));
+            hub.save(config, false).unwrap();
+        }
+        fs::create_dir_all(ws_a.join("nested")).unwrap();
+        fs::write(ws_a.join("nested/out.txt"), "artifact").unwrap();
+        fs::write(ws_b.join("keep.txt"), "other").unwrap();
+
+        let mut hub = f.shared.0.lock().unwrap();
+        // Conflict aborts save and leaves workspace intact.
+        let disk_bytes = fs::read(hub.store.path()).unwrap();
+        let mut modified_disk: Config = serde_json::from_slice(&disk_bytes).unwrap();
+        modified_disk.settings.launch_at_login = true;
+        fs::write(
+            hub.store.path(),
+            serde_json::to_vec_pretty(&modified_disk).unwrap(),
+        )
+        .unwrap();
+
+        let mut without_a = hub.config.clone();
+        without_a.tasks.retain(|t| t.id != "default-a");
+        assert!(
+            hub.save(without_a.clone(), false)
+                .unwrap_err()
+                .contains("CONFIG_CONFLICT")
+        );
+        assert!(ws_a.join("nested/out.txt").is_file());
+
+        // Overwrite commits deletion and recursively removes default-a workspace.
+        hub.save(without_a, true).unwrap();
+        assert!(!ws_a.exists());
+        assert_eq!(fs::read_to_string(ws_b.join("keep.txt")).unwrap(), "other");
+
+        // Deleting custom-dir task preserves custom directory and its contents.
+        let mut without_c = hub.config.clone();
+        without_c.tasks.retain(|t| t.id != "custom-c");
+        hub.save(without_c, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(custom_dir.join("keep.txt")).unwrap(),
+            "custom"
+        );
+
+        // Deleting task whose default workspace was already removed externally succeeds.
+        fs::remove_dir_all(&ws_b).unwrap();
+        let mut without_b = hub.config.clone();
+        without_b.tasks.retain(|t| t.id != "default-b");
+        hub.save(without_b, false).unwrap();
+        assert!(!ws_b.exists());
+    }
+
+    #[test]
+    fn deleting_task_preserves_workspace_when_shared_with_task_or_active_run() {
+        let f = Fixture::new("echo test");
+        let ws_shared = f.root.join("workspaces").join("shared-owner");
+        let ws_run = f.root.join("workspaces").join("run-owner");
+        let mut hub = f.shared.0.lock().unwrap();
+        let mut config = hub.config.clone();
+        config
+            .tasks
+            .push(test_task("shared-owner", ws_shared.clone()));
+        config
+            .tasks
+            .push(test_task("other-task", ws_shared.clone()));
+        config.tasks.push(test_task("run-owner", ws_run.clone()));
+        let active_holder = test_task("active-holder", f.root.clone());
+        config.tasks.push(active_holder.clone());
+        hub.save(config, false).unwrap();
+
+        fs::write(ws_shared.join("shared.txt"), "shared").unwrap();
+        fs::write(ws_run.join("run.txt"), "active").unwrap();
+
+        // Active run of active-holder still holds snapshot pointing to ws_run.
+        let mut snap = active_holder;
+        snap.working_directory = ws_run.to_string_lossy().into();
+        hub.runs.push(Run {
+            id: "active-run".into(),
+            task_id: snap.id.clone(),
+            task_name: snap.name.clone(),
+            preview: PreviewRecord {
+                command: "echo test".into(),
+                working_directory: ws_run.to_string_lossy().into(),
+                environment: BTreeMap::new(),
+            },
+            snapshot: snap,
+            status: "running".into(),
+            started_at: now(),
+            ended_at: None,
+            exit_code: None,
+            pid: None,
+            message: None,
+            truncated: false,
+        });
+
+        let mut next = hub.config.clone();
+        next.tasks
+            .retain(|t| t.id != "shared-owner" && t.id != "run-owner");
+        hub.save(next, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(ws_shared.join("shared.txt")).unwrap(),
+            "shared"
+        );
+        assert_eq!(
+            fs::read_to_string(ws_run.join("run.txt")).unwrap(),
+            "active"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_is_unlinked_without_touching_target_and_removal_error_is_reported() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let f = Fixture::new("echo test");
+        let external = f.root.join("external");
+        fs::create_dir_all(&external).unwrap();
+        fs::write(external.join("precious.txt"), "keep").unwrap();
+
+        let ws_sym = f.root.join("workspaces").join("sym-task");
+        symlink(&external, &ws_sym).unwrap();
+        let ws_locked = f.root.join("workspaces").join("locked-task");
+
+        let mut hub = f.shared.0.lock().unwrap();
+        let mut config = hub.config.clone();
+        config.tasks.push(test_task("sym-task", ws_sym.clone()));
+        config
+            .tasks
+            .push(test_task("locked-task", ws_locked.clone()));
+        hub.save(config, false).unwrap();
+        fs::write(ws_locked.join("item.txt"), "x").unwrap();
+
+        // Removing sym-task unlinks only the symlink and preserves external target.
+        let mut without_sym = hub.config.clone();
+        without_sym.tasks.retain(|t| t.id != "sym-task");
+        hub.save(without_sym, false).unwrap();
+        assert!(fs::symlink_metadata(&ws_sym).is_err());
+        assert_eq!(
+            fs::read_to_string(external.join("precious.txt")).unwrap(),
+            "keep"
+        );
+
+        // If workspace deletion fails, task stays deleted in config and error is surfaced.
+        fs::set_permissions(&ws_locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let mut without_locked = hub.config.clone();
+        without_locked.tasks.retain(|t| t.id != "locked-task");
+        let err = hub.save(without_locked, false).unwrap_err();
+        fs::set_permissions(&ws_locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(err.contains("无法删除默认工作目录"));
+        assert!(!hub.config.tasks.iter().any(|t| t.id == "locked-task"));
     }
 }
