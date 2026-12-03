@@ -609,12 +609,11 @@ nav {
   min-width: 0;
 }
 .editor {
-  padding: 16px 18px;
-}
-.editor > .section-title {
-  padding-bottom: 12px;
-  border-bottom: 1px solid #73799913;
-  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 .editor .eyebrow {
   font-size: 12px;
@@ -827,18 +826,14 @@ nav {
   white-space: nowrap;
 }
 .editor-footer {
+  flex-shrink: 0;
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  padding-top: 3px;
-}
-.inline-note {
-  font-size: 12px;
-  background: var(--color-blue-soft);
-  color: var(--color-blue-deep);
-  padding: 9px 11px;
-  border-radius: 8px;
-  margin-bottom: 15px;
+  padding: 12px var(--task-modal-px, 18px) 16px;
+  border-top: 1px solid #73799913;
 }
 .parts {
   margin-bottom: 16px;
@@ -880,11 +875,11 @@ nav {
   background: transparent;
 }
 .output-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: hidden;
-  padding: 14px 16px 0;
-}
-.output-panel > .section-title {
-  margin-bottom: 12px;
 }
 .output-panel .button-row button {
   font-size: 12px;
@@ -1286,7 +1281,8 @@ nav {
 }
 @media (prefers-reduced-motion: reduce) {
   .modal-backdrop[data-state],
-  .modal-backdrop[data-state] .modal {
+  .modal-backdrop[data-state] .modal,
+  .dropdown-menu {
     animation: none;
   }
 }
@@ -1312,33 +1308,63 @@ nav {
   margin-top: -8px;
   font-size: 12px;
 }
-.task-modal {
+.modal.task-modal {
+  --task-modal-px: 18px;
   position: relative;
   width: 960px;
   padding: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.modal.task-modal.logs-modal {
+  --task-modal-px: 16px;
 }
 .task-modal .modal-close {
   position: absolute;
   right: 12px;
   top: 12px;
-  z-index: 1;
+  z-index: 2;
 }
-.task-modal .section-title:first-child {
-  padding-right: 42px;
+.task-modal-header {
+  flex-shrink: 0;
+  padding: 16px calc(var(--task-modal-px) + 42px) 12px var(--task-modal-px);
+  border-bottom: 1px solid #73799913;
+  margin-bottom: 0;
+}
+.logs-modal .task-modal-header {
+  padding-top: 14px;
+}
+.task-modal-banners {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px var(--task-modal-px) 0;
+}
+.task-modal-banners > .banner {
+  margin: 0;
+}
+.editor-body,
+.output-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.editor-body {
+  padding: 14px var(--task-modal-px) 16px;
+}
+.editor-body > :last-child {
+  margin-bottom: 0;
+}
+.output-body {
+  padding: 12px var(--task-modal-px) 0;
 }
 .task-modal h2 {
   margin-bottom: 0;
   overflow-wrap: anywhere;
-}
-.task-modal > .banner {
-  margin: 14px 54px 0 18px;
-}
-.task-modal .editor-footer {
-  position: sticky;
-  bottom: -1px;
-  background: #f7f9fff5;
-  padding: 12px 0 0;
-  z-index: 1;
 }
 .task-modal .terminal-output {
   height: clamp(220px, 45vh, 520px);
@@ -1347,13 +1373,91 @@ nav {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-@media (max-width: 760px) {
-  .task-dialog-backdrop {
-    padding: 12px;
+.dropdown-trigger svg:last-child {
+  transition: transform 0.16s ease;
+}
+.dropdown-trigger[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+.dropdown-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 176px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  background: rgba(249, 250, 255, 0.96);
+  backdrop-filter: blur(20px);
+  border: 1px solid #fff;
+  border-radius: 12px;
+  box-shadow:
+    0 14px 36px rgba(43, 61, 108, 0.16),
+    0 2px 8px rgba(43, 61, 108, 0.06),
+    0 0 0 1px rgba(115, 121, 153, 0.12);
+  transform-origin: bottom right;
+  animation: dropdown-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.dropdown-menu[data-placement="bottom"] {
+  transform-origin: top right;
+}
+.dropdown-menu[data-align="left"] {
+  transform-origin: bottom left;
+}
+.dropdown-menu[data-placement="bottom"][data-align="left"] {
+  transform-origin: top left;
+}
+@keyframes dropdown-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
   }
-  .task-modal .section-title {
-    flex-wrap: wrap;
-  }
+}
+.dropdown-item {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #404a66;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  box-shadow: none;
+}
+.dropdown-item:hover:not(:disabled),
+.dropdown-item:focus-visible:not(:disabled) {
+  background: var(--color-blue-soft);
+  border-color: transparent;
+  color: var(--color-blue-deep);
+  box-shadow: none;
+}
+.dropdown-item:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-blue) 45%, transparent);
+  outline-offset: -1px;
+}
+.dropdown-item:active:not(:disabled) {
+  transform: none;
+}
+.dropdown-item-primary {
+  color: var(--color-blue-deep);
+  font-weight: 600;
+}
+.dropdown-item-primary:hover:not(:disabled),
+.dropdown-item-primary:focus-visible:not(:disabled) {
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+  color: var(--color-blue-deep);
+}
+.dropdown-item-stop {
+  color: #a54e42;
+}
+.dropdown-item-stop:hover:not(:disabled),
+.dropdown-item-stop:focus-visible:not(:disabled) {
+  background: #fff1ec;
+  border-color: #ee937e55;
+  color: #a54e42;
 }
 @media (max-width: 1200px) {
   .app-body {
@@ -1383,8 +1487,8 @@ nav {
   .workspace {
     gap: 14px;
   }
-  .editor {
-    padding: 16px;
+  .modal.task-modal {
+    --task-modal-px: 16px;
   }
   .form-grid {
     grid-template-columns: 1fr;
@@ -1485,8 +1589,9 @@ nav {
   .metric small {
     display: none;
   }
-  .editor {
-    padding: 16px 12px;
+  .modal.task-modal,
+  .modal.task-modal.logs-modal {
+    --task-modal-px: 12px;
   }
   .part-row {
     flex-wrap: wrap;
@@ -1499,9 +1604,6 @@ nav {
   }
   .output-toolbar {
     flex-wrap: wrap;
-  }
-  .output-panel {
-    padding: 14px 12px 0;
   }
   .variable-row {
     flex-wrap: wrap;
@@ -1621,11 +1723,15 @@ nav {
   .form-grid {
     grid-template-columns: 1fr;
   }
-  .editor {
-    padding: 16px;
+  .task-dialog-backdrop {
+    padding: 12px;
   }
-  .output-panel {
-    padding: 14px 16px 0;
+  .task-modal .section-title {
+    flex-wrap: wrap;
+  }
+  .modal.task-modal,
+  .modal.task-modal.logs-modal {
+    --task-modal-px: 16px;
   }
   .file-row .button-row {
     margin-left: 0;
@@ -1668,8 +1774,4 @@ nav {
   .output-footer {
     font-size: 12px;
   }
-}
-
-.modal.task-modal {
-  padding: 0;
 }

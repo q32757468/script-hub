@@ -16,7 +16,8 @@ export type IconName =
   | "terminal"
   | "check"
   | "close"
-  | "clock";
+  | "clock"
+  | "chevron-down";
 
 const iconPaths: Record<IconName, ReactNode> = {
   tasks: (
@@ -77,6 +78,7 @@ const iconPaths: Record<IconName, ReactNode> = {
       <path d="M12 7v5l3 2" />
     </>
   ),
+  "chevron-down": <path d="m6 9 6 6 6-6" />,
 };
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {

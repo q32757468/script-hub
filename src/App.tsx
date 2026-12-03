@@ -19,7 +19,16 @@ import {
   type Output,
   type Snapshot,
 } from "./domain";
-import { Badge, Button, Card, Icon, MetricCard, Modal } from "./components/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  DropdownMenu,
+  Icon,
+  MetricCard,
+  Modal,
+  type DropdownMenuItem,
+} from "./components/ui";
 import { TitleBar } from "./components/TitleBar";
 
 type Page = "tasks" | "files" | "settings";
@@ -236,7 +245,7 @@ function App() {
     }
     await refresh();
   }
-  async function saveTask() {
+  async function saveTask(notify = true) {
     if (!draft) return;
     const task = normalizeTask(draft);
     const config = clone(data.config);
@@ -246,7 +255,8 @@ function App() {
     await persist(config);
     setDraft(task);
     setBaseline(JSON.stringify(task));
-    setNotice(running ? "已保存，将在下次运行时生效。" : "任务已保存。");
+    if (notify)
+      setNotice(running ? "已保存，将在下次运行时生效。" : "任务已保存。");
   }
   function workspacePath(taskId: string) {
     return defaultWorkspacePath(data.root, taskId);
@@ -283,7 +293,7 @@ function App() {
   }
   async function taskAction(action: string) {
     if (!draft) return;
-    if (action !== "stop" && dirty) await saveTask();
+    if (action !== "stop" && dirty) await saveTask(false);
     await call("run_task", { taskId: draft.id, action });
     setChosenRun("");
     await refresh();
@@ -333,6 +343,73 @@ function App() {
     });
   const totalActive = data.runs.filter((r) => active(r.status)).length;
   const canCreateTask = desktop && !!data.root && !data.configError && !busy;
+  const taskModalBanners = (error || notice) && (
+    <div className="task-modal-banners">
+      {error && (
+        <div className="banner danger" role="alert">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="banner info" role="status">
+          {notice}
+        </div>
+      )}
+    </div>
+  );
+  const taskMenuItems: DropdownMenuItem[] = draft
+    ? [
+        {
+          id: "save",
+          label: "保存任务",
+          icon: "check",
+          disabled: busy || !dirty || !!data.configError,
+          onSelect: () =>
+            void work(async () => {
+              await saveTask();
+              setTaskDialog(null);
+            }),
+        },
+        running
+          ? {
+              id: "stop",
+              label: running.status === "stopping" ? "正在停止…" : "停止任务",
+              icon: "stop",
+              variant: "stop",
+              disabled:
+                busy ||
+                running.status === "stopping" ||
+                running.status === "abnormal",
+              onSelect: () => void work(() => taskAction("stop")),
+            }
+          : {
+              id: "start",
+              label: dirty ? "保存并启动" : "启动任务",
+              icon: "play",
+              variant: "primary",
+              disabled:
+                busy ||
+                !draft.name.trim() ||
+                missing.length > 0 ||
+                !!previewError ||
+                !preview?.command.trim() ||
+                !!data.configError ||
+                !!data.runtimeError,
+              onSelect: () => void work(() => taskAction("start")),
+            },
+        {
+          id: "restart",
+          label: "重启",
+          icon: "refresh",
+          disabled:
+            busy ||
+            !running ||
+            missing.length > 0 ||
+            running.status === "abnormal",
+          onSelect: () => void work(() => taskAction("restart")),
+        },
+      ]
+    : [];
 
   return (
     <div className="app-shell">
@@ -987,19 +1064,9 @@ function App() {
           disabled={busy}
           onClick={closeTaskDialog}
         />
-        {error && (
-          <div className="banner danger" role="alert">
-            {error}
-          </div>
-        )}
-        {notice && (
-          <div className="banner info" role="status">
-            {notice}
-          </div>
-        )}
         {taskDialog === "edit" && draft && (
           <section className="editor">
-            <div className="section-title">
+            <div className="section-title task-modal-header">
               <div>
                 <div className="eyebrow">TASK CONFIGURATION</div>
                 <h2 id="task-dialog-title">
@@ -1063,426 +1130,384 @@ function App() {
                 />
               </div>
             </div>
-            {!!running && (
-              <div className="inline-note">
-                运行实例使用启动时的配置快照。编辑并保存后，下次运行生效。
-              </div>
-            )}
-            <div className="form-grid">
-              <label className="field">
-                <span>
-                  任务名称 <b>*</b>
-                </span>
-                <input
-                  value={draft.name}
-                  placeholder="例如：本地开发服务"
-                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                />
-              </label>
-              <label className="check-field">
-                <input
-                  type="checkbox"
-                  checked={draft.autoStart}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      autoStart: e.target.checked,
-                    })
-                  }
-                />
-                软件启动时自动运行此任务
-              </label>
-            </div>
-            <div className="field">
-              <span>命令编辑方式</span>
-              <div className="segmented">
-                {(["direct", "composed"] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    className={draft.command.mode === mode ? "selected" : ""}
-                    onClick={() => {
-                      if (mode !== draft.command.mode)
-                        setConfirm({
-                          title: "切换命令编辑方式？",
-                          body: "两种方式不自动转换，切换会清空当前命令内容。",
-                          label: "切换方式",
-                          action: () =>
-                            setDraft({
-                              ...draft,
-                              command:
-                                mode === "direct"
-                                  ? { mode, text: "" }
-                                  : {
-                                      mode,
-                                      parts: [
-                                        {
-                                          kind: "program",
-                                          value: "",
-                                        },
-                                      ],
-                                    },
-                            }),
-                        });
-                    }}
-                  >
-                    {mode === "direct" ? "完整命令" : "组合编辑"}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {draft.command.mode === "direct" ? (
-              <label className="field">
-                <span>完整终端命令</span>
-                <textarea
-                  className="code-input"
-                  rows={3}
-                  value={draft.command.text}
-                  placeholder={"例如：node server.js --port ${port}"}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      command: {
-                        mode: "direct",
-                        text: e.target.value,
-                      },
-                    })
-                  }
-                />
-              </label>
-            ) : (
-              <div className="parts">
-                <div className="field">
+            {taskModalBanners}
+            <div className="editor-body">
+              <div className="form-grid">
+                <label className="field">
                   <span>
-                    命令组成项 <small>按顺序用空格连接为一条命令</small>
+                    任务名称 <b>*</b>
                   </span>
-                </div>
-                {draft.command.parts.map((part, index) => (
-                  <div className="part-row" key={index}>
-                    <span className="part-number">
-                      {String(index + 1).padStart(2, "0")}
-                    </span>
-                    {index === 0 ? (
-                      <span className="part-label">程序</span>
-                    ) : (
-                      <select
-                        aria-label={`第 ${index + 1} 项类型`}
-                        value={part.kind}
-                        onChange={(e) =>
-                          updatePart(
-                            index,
-                            e.target.value === "file"
-                              ? {
-                                  kind: "file",
-                                  file_id: data.config.files[0]?.id ?? "",
-                                }
-                              : { kind: "text", value: "" },
-                          )
-                        }
-                      >
-                        <option value="text">文本</option>
-                        <option value="file">文件引用</option>
-                      </select>
-                    )}
-                    {part.kind === "file" ? (
-                      <select
-                        className="part-value"
-                        aria-label={`第 ${index + 1} 项文件`}
-                        value={part.file_id}
-                        onChange={(e) =>
-                          updatePart(index, {
-                            kind: "file",
-                            file_id: e.target.value,
-                          })
-                        }
-                      >
-                        <option value="">选择导入文件</option>
-                        {data.config.files.map((f) => (
-                          <option key={f.id} value={f.id}>
-                            {f.name} · {f.id.slice(0, 6)}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        className="part-value code-input"
-                        aria-label={
-                          index === 0 ? "运行程序" : `第 ${index + 1} 项文本`
-                        }
-                        value={part.value}
-                        placeholder={
-                          index === 0
-                            ? "python、node 或程序路径"
-                            : "自由文本 / 参数 / ${变量}"
-                        }
-                        onChange={(e) =>
-                          updatePart(index, {
-                            ...part,
-                            value: e.target.value,
-                          })
-                        }
-                      />
-                    )}{" "}
-                    {index > 0 && (
-                      <div className="part-actions">
-                        <button
-                          title="上移"
-                          aria-label={`上移第 ${index + 1} 项`}
-                          disabled={index === 1}
-                          onClick={() => movePart(index, -1)}
-                        >
-                          ↑
-                        </button>
-                        <button
-                          title="下移"
-                          aria-label={`下移第 ${index + 1} 项`}
-                          disabled={
-                            draft.command.mode !== "composed" ||
-                            index === draft.command.parts.length - 1
-                          }
-                          onClick={() => movePart(index, 1)}
-                        >
-                          ↓
-                        </button>
-                        <button
-                          title="移除"
-                          aria-label={`移除第 ${index + 1} 项`}
-                          onClick={() => {
-                            if (draft.command.mode === "composed")
+                  <input
+                    value={draft.name}
+                    placeholder="例如：本地开发服务"
+                    onChange={(e) =>
+                      setDraft({ ...draft, name: e.target.value })
+                    }
+                  />
+                </label>
+                <label className="check-field">
+                  <input
+                    type="checkbox"
+                    checked={draft.autoStart}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        autoStart: e.target.checked,
+                      })
+                    }
+                  />
+                  软件启动时自动运行此任务
+                </label>
+              </div>
+              <div className="field">
+                <span>命令编辑方式</span>
+                <div className="segmented">
+                  {(["direct", "composed"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      className={draft.command.mode === mode ? "selected" : ""}
+                      onClick={() => {
+                        if (mode !== draft.command.mode)
+                          setConfirm({
+                            title: "切换命令编辑方式？",
+                            body: "两种方式不自动转换，切换会清空当前命令内容。",
+                            label: "切换方式",
+                            action: () =>
                               setDraft({
                                 ...draft,
-                                command: {
-                                  mode: "composed",
-                                  parts: draft.command.parts.filter(
-                                    (_, i) => i !== index,
-                                  ),
-                                },
-                              });
-                          }}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-                <Button
-                  icon="plus"
-                  variant="text"
-                  size="text"
-                  onClick={() => {
-                    if (draft.command.mode === "composed")
+                                command:
+                                  mode === "direct"
+                                    ? { mode, text: "" }
+                                    : {
+                                        mode,
+                                        parts: [
+                                          {
+                                            kind: "program",
+                                            value: "",
+                                          },
+                                        ],
+                                      },
+                              }),
+                          });
+                      }}
+                    >
+                      {mode === "direct" ? "完整命令" : "组合编辑"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {draft.command.mode === "direct" ? (
+                <label className="field">
+                  <span>完整终端命令</span>
+                  <textarea
+                    className="code-input"
+                    rows={3}
+                    value={draft.command.text}
+                    placeholder={"例如：node server.js --port ${port}"}
+                    onChange={(e) =>
                       setDraft({
                         ...draft,
                         command: {
-                          mode: "composed",
-                          parts: [
-                            ...draft.command.parts,
-                            { kind: "text", value: "" },
-                          ],
+                          mode: "direct",
+                          text: e.target.value,
                         },
-                      });
-                  }}
-                >
-                  添加组成项
-                </Button>
-              </div>
-            )}
-            <label className="field">
-              <span>工作目录</span>
-              <div className="input-action">
-                <input
-                  className="code-input"
-                  value={draft.workingDirectory}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      workingDirectory: e.target.value,
-                    })
+                      })
+                    }
+                  />
+                </label>
+              ) : (
+                <div className="parts">
+                  <div className="field">
+                    <span>
+                      命令组成项 <small>按顺序用空格连接为一条命令</small>
+                    </span>
+                  </div>
+                  {draft.command.parts.map((part, index) => (
+                    <div className="part-row" key={index}>
+                      <span className="part-number">
+                        {String(index + 1).padStart(2, "0")}
+                      </span>
+                      {index === 0 ? (
+                        <span className="part-label">程序</span>
+                      ) : (
+                        <select
+                          aria-label={`第 ${index + 1} 项类型`}
+                          value={part.kind}
+                          onChange={(e) =>
+                            updatePart(
+                              index,
+                              e.target.value === "file"
+                                ? {
+                                    kind: "file",
+                                    file_id: data.config.files[0]?.id ?? "",
+                                  }
+                                : { kind: "text", value: "" },
+                            )
+                          }
+                        >
+                          <option value="text">文本</option>
+                          <option value="file">文件引用</option>
+                        </select>
+                      )}
+                      {part.kind === "file" ? (
+                        <select
+                          className="part-value"
+                          aria-label={`第 ${index + 1} 项文件`}
+                          value={part.file_id}
+                          onChange={(e) =>
+                            updatePart(index, {
+                              kind: "file",
+                              file_id: e.target.value,
+                            })
+                          }
+                        >
+                          <option value="">选择导入文件</option>
+                          {data.config.files.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {f.name} · {f.id.slice(0, 6)}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          className="part-value code-input"
+                          aria-label={
+                            index === 0 ? "运行程序" : `第 ${index + 1} 项文本`
+                          }
+                          value={part.value}
+                          placeholder={
+                            index === 0
+                              ? "python、node 或程序路径"
+                              : "自由文本 / 参数 / ${变量}"
+                          }
+                          onChange={(e) =>
+                            updatePart(index, {
+                              ...part,
+                              value: e.target.value,
+                            })
+                          }
+                        />
+                      )}{" "}
+                      {index > 0 && (
+                        <div className="part-actions">
+                          <button
+                            title="上移"
+                            aria-label={`上移第 ${index + 1} 项`}
+                            disabled={index === 1}
+                            onClick={() => movePart(index, -1)}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            title="下移"
+                            aria-label={`下移第 ${index + 1} 项`}
+                            disabled={
+                              draft.command.mode !== "composed" ||
+                              index === draft.command.parts.length - 1
+                            }
+                            onClick={() => movePart(index, 1)}
+                          >
+                            ↓
+                          </button>
+                          <button
+                            title="移除"
+                            aria-label={`移除第 ${index + 1} 项`}
+                            onClick={() => {
+                              if (draft.command.mode === "composed")
+                                setDraft({
+                                  ...draft,
+                                  command: {
+                                    mode: "composed",
+                                    parts: draft.command.parts.filter(
+                                      (_, i) => i !== index,
+                                    ),
+                                  },
+                                });
+                            }}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  <Button
+                    icon="plus"
+                    variant="text"
+                    size="text"
+                    onClick={() => {
+                      if (draft.command.mode === "composed")
+                        setDraft({
+                          ...draft,
+                          command: {
+                            mode: "composed",
+                            parts: [
+                              ...draft.command.parts,
+                              { kind: "text", value: "" },
+                            ],
+                          },
+                        });
+                    }}
+                  >
+                    添加组成项
+                  </Button>
+                </div>
+              )}
+              <label className="field">
+                <span>工作目录</span>
+                <div className="input-action">
+                  <input
+                    className="code-input"
+                    value={draft.workingDirectory}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        workingDirectory: e.target.value,
+                      })
+                    }
+                  />
+                  <Button
+                    icon="files"
+                    onClick={() => void work(chooseDirectory)}
+                  >
+                    选择
+                  </Button>
+                </div>
+              </label>
+              <details className="environment">
+                <summary>
+                  任务环境变量{" "}
+                  <span className="muted">
+                    {Object.keys(draft.environment).length} 项 ·
+                    覆盖继承的系统环境
+                  </span>
+                </summary>
+                <EnvironmentEditor
+                  value={draft.environment}
+                  onChange={(environment) =>
+                    setDraft({ ...draft, environment })
                   }
                 />
-                <Button icon="files" onClick={() => void work(chooseDirectory)}>
-                  选择
-                </Button>
-              </div>
-            </label>
-            <details className="environment">
-              <summary>
-                任务环境变量{" "}
-                <span className="muted">
-                  {Object.keys(draft.environment).length} 项 ·
-                  覆盖继承的系统环境
-                </span>
-              </summary>
-              <EnvironmentEditor
-                value={draft.environment}
-                onChange={(environment) => setDraft({ ...draft, environment })}
-              />
-            </details>
-            <div className="variables-block">
-              <div className="section-title">
-                <h3>输入变量</h3>
-                <span className="muted">同名共享赋值 · 默认记住上次输入</span>
-              </div>
-              {names.length ? (
-                names.map((name) => {
-                  const variable = draft.variables[name] ?? {
-                    value: null,
-                    allowEmpty: false,
-                  };
-                  return (
-                    <div className="variable-row" key={name}>
-                      <label>
-                        <code>{"${" + name + "}"}</code>
-                        <input
-                          aria-label={`输入变量 ${name}`}
-                          value={variable.value ?? ""}
-                          placeholder={
-                            variable.allowEmpty ? "允许空值" : "必填，尚未赋值"
-                          }
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              variables: {
-                                ...draft.variables,
-                                [name]: {
-                                  ...variable,
-                                  value: e.target.value,
+              </details>
+              <div className="variables-block">
+                <div className="section-title">
+                  <h3>输入变量</h3>
+                  <span className="muted">同名共享赋值 · 默认记住上次输入</span>
+                </div>
+                {names.length ? (
+                  names.map((name) => {
+                    const variable = draft.variables[name] ?? {
+                      value: null,
+                      allowEmpty: false,
+                    };
+                    return (
+                      <div className="variable-row" key={name}>
+                        <label>
+                          <code>{"${" + name + "}"}</code>
+                          <input
+                            aria-label={`输入变量 ${name}`}
+                            value={variable.value ?? ""}
+                            placeholder={
+                              variable.allowEmpty
+                                ? "允许空值"
+                                : "必填，尚未赋值"
+                            }
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                variables: {
+                                  ...draft.variables,
+                                  [name]: {
+                                    ...variable,
+                                    value: e.target.value,
+                                  },
                                 },
-                              },
-                            })
-                          }
-                        />
-                      </label>
-                      <label className="check-inline">
-                        <input
-                          type="checkbox"
-                          checked={variable.allowEmpty}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              variables: {
-                                ...draft.variables,
-                                [name]: {
-                                  ...variable,
-                                  allowEmpty: e.target.checked,
+                              })
+                            }
+                          />
+                        </label>
+                        <label className="check-inline">
+                          <input
+                            type="checkbox"
+                            checked={variable.allowEmpty}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                variables: {
+                                  ...draft.variables,
+                                  [name]: {
+                                    ...variable,
+                                    allowEmpty: e.target.checked,
+                                  },
                                 },
-                              },
-                            })
-                          }
-                        />
-                        允许空值
-                      </label>
-                    </div>
-                  );
-                })
-              ) : (
-                <p className="helper">
-                  在命令、工作目录或环境变量值中写入 <code>{"${名称}"}</code>
-                  ，这里会自动生成输入框。
-                </p>
-              )}
-              <p className="helper">
-                变量按字面文本替换，请自行添加必要引号。
-                <code>{"$${名称}"}</code> 表示字面量占位符。
-              </p>
-            </div>
-            <div className="command-preview">
-              <div className="section-title">
-                <span>
-                  <Icon name="terminal" size={15} /> 最终命令预览
-                </span>
-                <span className="muted">
-                  {missing.length
-                    ? `${missing.length} 个变量待填写`
-                    : "运行前确认"}
-                </span>
-              </div>
-              <pre>
-                {previewError || preview?.command || "填写命令后在此预览"}
-              </pre>
-              <div className="preview-context">
-                <span
-                  className="preview-working-directory"
-                  title={preview?.workingDirectory}
-                >
-                  工作目录：{preview?.workingDirectory ?? "计算中…"}
-                </span>
-                {preview && Object.keys(preview.environment).length > 0 && (
-                  <span>
-                    环境覆盖：
-                    {Object.entries(preview.environment)
-                      .map(([k, v]) => `${k}=${v}`)
-                      .join(" · ")}
-                  </span>
+                              })
+                            }
+                          />
+                          允许空值
+                        </label>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <p className="helper">
+                    在命令、工作目录或环境变量值中写入 <code>{"${名称}"}</code>
+                    ，这里会自动生成输入框。
+                  </p>
                 )}
+                <p className="helper">
+                  变量按字面文本替换，请自行添加必要引号。
+                  <code>{"$${名称}"}</code> 表示字面量占位符。
+                </p>
+              </div>
+              <div className="command-preview">
+                <div className="section-title">
+                  <span>
+                    <Icon name="terminal" size={15} /> 最终命令预览
+                  </span>
+                  <span className="muted">
+                    {missing.length
+                      ? `${missing.length} 个变量待填写`
+                      : "运行前确认"}
+                  </span>
+                </div>
+                <pre>
+                  {previewError || preview?.command || "填写命令后在此预览"}
+                </pre>
+                <div className="preview-context">
+                  <span
+                    className="preview-working-directory"
+                    title={preview?.workingDirectory}
+                  >
+                    工作目录：{preview?.workingDirectory ?? "计算中…"}
+                  </span>
+                  {preview && Object.keys(preview.environment).length > 0 && (
+                    <span>
+                      环境覆盖：
+                      {Object.entries(preview.environment)
+                        .map(([k, v]) => `${k}=${v}`)
+                        .join(" · ")}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
             <div className="editor-footer">
               <Button disabled={busy} onClick={closeTaskDialog}>
                 取消
               </Button>
-              <Button
-                disabled={busy || !dirty || !!data.configError}
-                onClick={() =>
-                  void work(async () => {
-                    await saveTask();
-                    setTaskDialog(null);
-                  })
-                }
-              >
-                保存任务
-              </Button>
-              <div className="button-row">
-                <Button
-                  icon="refresh"
-                  disabled={
-                    busy ||
-                    !running ||
-                    missing.length > 0 ||
-                    running.status === "abnormal"
-                  }
-                  onClick={() => void work(() => taskAction("restart"))}
-                >
-                  重启
-                </Button>
-                {running ? (
-                  <Button
-                    icon="stop"
-                    variant="stop"
-                    disabled={
-                      busy ||
-                      running.status === "stopping" ||
-                      running.status === "abnormal"
-                    }
-                    onClick={() => void work(() => taskAction("stop"))}
-                  >
-                    {running.status === "stopping" ? "正在停止…" : "停止任务"}
-                  </Button>
-                ) : (
-                  <Button
-                    icon="play"
-                    variant="primary"
-                    disabled={
-                      busy ||
-                      !draft.name.trim() ||
-                      missing.length > 0 ||
-                      !!previewError ||
-                      !preview?.command.trim() ||
-                      !!data.configError ||
-                      !!data.runtimeError
-                    }
-                    onClick={() => void work(() => taskAction("start"))}
-                  >
-                    {dirty ? "保存并启动" : "启动任务"}
-                  </Button>
-                )}
-              </div>
+              <DropdownMenu
+                label="任务操作"
+                variant="primary"
+                disabled={busy}
+                active={taskDialog === "edit" && !confirm && !pendingConfig}
+                items={taskMenuItems}
+              />
             </div>
           </section>
         )}
         {taskDialog === "logs" && (
           <section className="output-panel">
-            <div className="section-title">
+            <div className="section-title task-modal-header">
               <h2 id="task-dialog-title">
                 <Icon name="terminal" size={17} />
                 {draft?.name} · 运行日志
@@ -1516,166 +1541,169 @@ function App() {
                 </Button>
               </div>
             </div>
-            <div className="output-toolbar">
-              <select
-                aria-label="运行历史"
-                value={run?.id ?? ""}
-                onChange={(e) => setChosenRun(e.target.value)}
-              >
-                <option value="" disabled>
-                  选择运行记录
-                </option>
-                {taskRuns.map((r) => (
-                  <option value={r.id} key={r.id}>
-                    {dateTime(r.startedAt)} · {statusText[r.status]}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="输出筛选"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-              >
-                <option value="all">全部输出</option>
-                <option value="stdout">标准输出</option>
-                <option value="stderr">错误输出</option>
-              </select>
-              <label className="check-inline">
-                <input
-                  type="checkbox"
-                  checked={follow}
-                  onChange={(e) => setFollow(e.target.checked)}
-                />
-                跟随输出
-              </label>
-            </div>
-            {run && (
-              <div className="run-info">
-                <Badge status={run.status} />
-                <span>开始于 {dateTime(run.startedAt)}</span>
-                <span>
-                  <Icon name="clock" size={13} />
-                  {duration(run, clock)}
-                </span>
-                {run.endedAt && <span>结束于 {dateTime(run.endedAt)}</span>}
-                {run.exitCode !== null && <span>退出码 {run.exitCode}</span>}
-              </div>
-            )}
-            {run?.message && (
-              <div
-                className={`banner ${["failed", "abnormal"].includes(run.status) ? "danger" : "info"}`}
-              >
-                {run.message}
-              </div>
-            )}
-            {run?.status === "abnormal" && (
-              <div className="button-row recovery-actions">
-                <Button
-                  disabled={busy}
-                  onClick={() =>
-                    void work(async () => {
-                      await call("cleanup_run", {
-                        runId: run.id,
-                        terminate: false,
-                      });
-                      await refresh();
-                    })
-                  }
+            {taskModalBanners}
+            <div className="output-body">
+              <div className="output-toolbar">
+                <select
+                  aria-label="运行历史"
+                  value={run?.id ?? ""}
+                  onChange={(e) => setChosenRun(e.target.value)}
                 >
-                  重新核查
-                </Button>
-                <Button
-                  disabled={busy}
+                  <option value="" disabled>
+                    选择运行记录
+                  </option>
+                  {taskRuns.map((r) => (
+                    <option value={r.id} key={r.id}>
+                      {dateTime(r.startedAt)} · {statusText[r.status]}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="输出筛选"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                >
+                  <option value="all">全部输出</option>
+                  <option value="stdout">标准输出</option>
+                  <option value="stderr">错误输出</option>
+                </select>
+                <label className="check-inline">
+                  <input
+                    type="checkbox"
+                    checked={follow}
+                    onChange={(e) => setFollow(e.target.checked)}
+                  />
+                  跟随输出
+                </label>
+              </div>
+              {run && (
+                <div className="run-info">
+                  <Badge status={run.status} />
+                  <span>开始于 {dateTime(run.startedAt)}</span>
+                  <span>
+                    <Icon name="clock" size={13} />
+                    {duration(run, clock)}
+                  </span>
+                  {run.endedAt && <span>结束于 {dateTime(run.endedAt)}</span>}
+                  {run.exitCode !== null && <span>退出码 {run.exitCode}</span>}
+                </div>
+              )}
+              {run?.message && (
+                <div
+                  className={`banner ${["failed", "abnormal"].includes(run.status) ? "danger" : "info"}`}
+                >
+                  {run.message}
+                </div>
+              )}
+              {run?.status === "abnormal" && (
+                <div className="button-row recovery-actions">
+                  <Button
+                    disabled={busy}
+                    onClick={() =>
+                      void work(async () => {
+                        await call("cleanup_run", {
+                          runId: run.id,
+                          terminate: false,
+                        });
+                        await refresh();
+                      })
+                    }
+                  >
+                    重新核查
+                  </Button>
+                  <Button
+                    disabled={busy}
+                    onClick={() =>
+                      setConfirm({
+                        title: "清理遗留运行实例？",
+                        body: "将结束该运行实例仍存活的受管进程，并核查结束状态。",
+                        label: "清理并核查",
+                        action: () =>
+                          void work(async () => {
+                            await call("cleanup_run", {
+                              runId: run.id,
+                              terminate: true,
+                            });
+                            await refresh();
+                          }),
+                      })
+                    }
+                  >
+                    清理并核查
+                  </Button>
+                </div>
+              )}
+              {run?.truncated && (
+                <p className="truncate-note">
+                  输出已超过 10 MB，较早内容已丢弃。
+                </p>
+              )}
+              <div
+                className="terminal-output"
+                ref={outputRef}
+                role="log"
+                aria-label="运行输出内容"
+              >
+                {output.length ? (
+                  output
+                    .filter((o) => filter === "all" || filter === o.stream)
+                    .map((o, i) => (
+                      <span
+                        key={i}
+                        className={o.stream}
+                        title={`${o.stream} · ${dateTime(o.at)}`}
+                      >
+                        {o.text}
+                      </span>
+                    ))
+                ) : (
+                  <div className="terminal-empty">
+                    <Icon name="terminal" size={24} />
+                    <span>
+                      {run
+                        ? "本次运行暂无输出"
+                        : "任务启动后，标准输出与错误输出会显示在这里"}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <div className="output-footer">
+                <span>最近 20 次运行 · 每次最多 10 MB</span>
+                <button
+                  className="link-button"
+                  disabled={busy || !taskRuns.length || !!running}
                   onClick={() =>
                     setConfirm({
-                      title: "清理遗留运行实例？",
-                      body: "将结束该运行实例仍存活的受管进程，并核查结束状态。",
-                      label: "清理并核查",
+                      title: "清除全部运行历史？",
+                      body: "将永久删除此任务的全部运行记录与输出日志。",
+                      label: "清除全部历史",
                       action: () =>
                         void work(async () => {
-                          await call("cleanup_run", {
-                            runId: run.id,
-                            terminate: true,
+                          await call("clear_history", {
+                            taskId: selected,
                           });
                           await refresh();
+                          setOutput([]);
                         }),
                     })
                   }
                 >
-                  清理并核查
-                </Button>
+                  清除全部历史
+                </button>
               </div>
-            )}
-            {run?.truncated && (
-              <p className="truncate-note">
-                输出已超过 10 MB，较早内容已丢弃。
-              </p>
-            )}
-            <div
-              className="terminal-output"
-              ref={outputRef}
-              role="log"
-              aria-label="运行输出内容"
-            >
-              {output.length ? (
-                output
-                  .filter((o) => filter === "all" || filter === o.stream)
-                  .map((o, i) => (
-                    <span
-                      key={i}
-                      className={o.stream}
-                      title={`${o.stream} · ${dateTime(o.at)}`}
-                    >
-                      {o.text}
-                    </span>
-                  ))
-              ) : (
-                <div className="terminal-empty">
-                  <Icon name="terminal" size={24} />
-                  <span>
-                    {run
-                      ? "本次运行暂无输出"
-                      : "任务启动后，标准输出与错误输出会显示在这里"}
-                  </span>
-                </div>
+              {run && (
+                <details className="snapshot-details">
+                  <summary>查看启动时的配置快照</summary>
+                  <pre>
+                    {JSON.stringify(
+                      { task: run.snapshot, executed: run.preview },
+                      null,
+                      2,
+                    )}
+                  </pre>
+                </details>
               )}
             </div>
-            <div className="output-footer">
-              <span>最近 20 次运行 · 每次最多 10 MB</span>
-              <button
-                className="link-button"
-                disabled={busy || !taskRuns.length || !!running}
-                onClick={() =>
-                  setConfirm({
-                    title: "清除全部运行历史？",
-                    body: "将永久删除此任务的全部运行记录与输出日志。",
-                    label: "清除全部历史",
-                    action: () =>
-                      void work(async () => {
-                        await call("clear_history", {
-                          taskId: selected,
-                        });
-                        await refresh();
-                        setOutput([]);
-                      }),
-                  })
-                }
-              >
-                清除全部历史
-              </button>
-            </div>
-            {run && (
-              <details className="snapshot-details">
-                <summary>查看启动时的配置快照</summary>
-                <pre>
-                  {JSON.stringify(
-                    { task: run.snapshot, executed: run.preview },
-                    null,
-                    2,
-                  )}
-                </pre>
-              </details>
-            )}
           </section>
         )}
       </Modal>
