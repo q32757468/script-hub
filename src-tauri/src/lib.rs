@@ -28,7 +28,46 @@ fn snapshot(state: tauri::State<Shared>) -> Snapshot {
     state.0.lock().unwrap().snapshot()
 }
 
+fn data_dir_name(dev: bool) -> &'static str {
+    if dev {
+        ".script-hub-dev"
+    } else {
+        ".script-hub"
+    }
+}
+
+fn app_identifier(base: &str, dev: bool) -> String {
+    if dev {
+        format!("{base}.dev")
+    } else {
+        base.to_string()
+    }
+}
+
+fn app_label(base: &str, dev: bool) -> String {
+    if dev {
+        format!("{base} (Dev)")
+    } else {
+        base.to_string()
+    }
+}
+
+fn configure_tauri_config(config: &mut tauri::Config, dev: bool) {
+    if !dev {
+        return;
+    }
+    config.identifier = app_identifier(&config.identifier, true);
+    for window in &mut config.app.windows {
+        window.title = app_label(&window.title, true);
+    }
+}
+
 fn apply_autostart(app: &tauri::AppHandle, enabled: bool) -> Result<()> {
+    // Dev builds load from devUrl and use the console subsystem; never touch the
+    // user's login startup entry so dev runs cannot overwrite an installed app.
+    if tauri::is_dev() {
+        return Ok(());
+    }
     let manager = app.autolaunch();
     if enabled {
         manager.enable()
@@ -252,6 +291,8 @@ pub fn run() {
     if process::handle_console_helper() {
         return;
     }
+    let mut context = tauri::generate_context!();
+    configure_tauri_config(context.config_mut(), tauri::is_dev());
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show(app)
@@ -264,9 +305,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            let dev = tauri::is_dev();
             let root = dirs::home_dir()
                 .ok_or("无法找到用户主目录")?
-                .join(".script-hub");
+                .join(data_dir_name(dev));
             let shared = Shared(Arc::new(Mutex::new(
                 Hub::open(root).map_err(std::io::Error::other)?,
             )));
@@ -288,12 +330,13 @@ pub fn run() {
                 menu::{Menu, MenuItem},
                 tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
             };
-            let open = MenuItem::with_id(app, "show", "打开 Script Hub", true, None::<&str>)?;
+            let label = app_label("Script Hub", dev);
+            let open = MenuItem::with_id(app, "show", format!("打开 {label}"), true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "停止任务并退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().ok_or("缺少托盘图标")?.clone())
-                .tooltip("Script Hub")
+                .tooltip(&label)
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -357,7 +400,7 @@ pub fn run() {
             window_close,
             window_is_maximized
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("无法初始化 Script Hub")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event
@@ -367,4 +410,37 @@ pub fn run() {
                 request_exit(app.clone());
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dev_mode_isolates_runtime_identity_and_data_dir() {
+        assert_eq!(data_dir_name(false), ".script-hub");
+        assert_eq!(data_dir_name(true), ".script-hub-dev");
+        assert_eq!(
+            app_identifier("com.scripthub.app", false),
+            "com.scripthub.app"
+        );
+        assert_eq!(
+            app_identifier("com.scripthub.app", true),
+            "com.scripthub.app.dev"
+        );
+        assert_eq!(app_label("Script Hub", false), "Script Hub");
+        assert_eq!(app_label("Script Hub", true), "Script Hub (Dev)");
+
+        let mut prod: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        configure_tauri_config(&mut prod, false);
+        assert_eq!(prod.identifier, "com.scripthub.app");
+        assert_eq!(prod.app.windows[0].title, "Script Hub");
+
+        let mut dev: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        configure_tauri_config(&mut dev, true);
+        assert_eq!(dev.identifier, "com.scripthub.app.dev");
+        assert_eq!(dev.app.windows[0].title, "Script Hub (Dev)");
+    }
 }

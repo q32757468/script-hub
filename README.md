@@ -64,7 +64,7 @@ git push origin v0.1.0
 
 ## 数据
 
-数据根目录固定为用户主目录下的 `.script-hub/`：
+正式版数据根目录固定为用户主目录下的 `.script-hub/`（`pnpm tauri dev` 开发模式自动隔离到 `.script-hub-dev/`，且使用独立的单实例标识 `com.scripthub.app.dev` 并跳过修改系统开机启动项）：
 
 ```text
 .script-hub/
