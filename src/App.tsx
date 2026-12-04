@@ -1188,11 +1188,6 @@ function App() {
                               </div>
                               <div className="task-row-bottom">
                                 <Badge status={latestRun?.status} />
-                                <span>
-                                  {latestRun
-                                    ? duration(latestRun, clock)
-                                    : "等待首次运行"}
-                                </span>
                               </div>
                               <div className="task-row-actions button-row">
                                 {activeRun ? (
