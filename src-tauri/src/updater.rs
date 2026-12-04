@@ -229,7 +229,10 @@ pub async fn install_update(
     }
 
     let root = shared.0.lock().unwrap().store.root.clone();
-    let wrote_marker = if std::env::args().any(|arg| arg == "--autostart") {
+    let wrote_marker = if std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == crate::AUTOSTART_ARG)
+    {
         std::fs::write(relaunch_marker_path(&root), b"1").is_ok()
     } else {
         false

@@ -17,11 +17,13 @@ use std::{
     },
 };
 use tauri::{Emitter, Manager};
+#[cfg(not(windows))]
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 type Result<T> = std::result::Result<T, String>;
+const AUTOSTART_ARG: &str = "--autostart";
 static EXIT_ALLOWED: AtomicBool = AtomicBool::new(false);
 static EXIT_PENDING: AtomicBool = AtomicBool::new(false);
 
@@ -53,6 +55,17 @@ fn apply_autostart(app: &tauri::AppHandle, enabled: bool) -> Result<()> {
     if tauri::is_dev() {
         return Ok(());
     }
+    #[cfg(windows)]
+    let manager = {
+        let exe = std::env::current_exe().map_err(|e| format!("无法获取应用路径：{e}"))?;
+        auto_launch::AutoLaunch::new(
+            &app.package_info().name,
+            &format!("\"{}\"", exe.display()),
+            auto_launch::WindowsEnableMode::CurrentUser,
+            &[AUTOSTART_ARG],
+        )
+    };
+    #[cfg(not(windows))]
     let manager = app.autolaunch();
     if enabled {
         manager.enable()
@@ -282,11 +295,21 @@ pub fn run() {
     }
     let mut context = tauri::generate_context!();
     configure_tauri_config(context.config_mut(), tauri::is_dev());
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let builder =
+        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().skip(1).any(|arg| arg == AUTOSTART_ARG) {
+                return;
+            }
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || show(&app));
-        }))
+        }));
+    #[cfg(not(windows))]
+    let builder = builder.plugin(
+        tauri_plugin_autostart::Builder::new()
+            .args([AUTOSTART_ARG])
+            .build(),
+    );
+    builder
         .on_page_load(|webview, payload| {
             if webview.label() == lightweight::MAIN_LABEL
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
@@ -295,11 +318,6 @@ pub fn run() {
                 lightweight::on_main_page_loaded(webview);
             }
         })
-        .plugin(
-            tauri_plugin_autostart::Builder::new()
-                .args(["--autostart"])
-                .build(),
-        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -363,7 +381,7 @@ pub fn run() {
             if valid && let Err(e) = apply_autostart(app.handle(), launch_at_login) {
                 shared.0.lock().unwrap().app_error = Some(e);
             }
-            if relaunch_show || !std::env::args().any(|a| a == "--autostart") {
+            if relaunch_show || !std::env::args_os().skip(1).any(|arg| arg == AUTOSTART_ARG) {
                 show(app.handle());
             } else {
                 lightweight::on_hidden_startup(app.handle());
