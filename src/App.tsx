@@ -1015,33 +1015,35 @@ function App() {
                               }}
                             >
                               <div className="task-row-content">
-                                <div className="task-row-top">
-                                  <span className="task-symbol">
-                                    <Icon name="terminal" size={16} />
-                                  </span>
-                                  <strong>{task.name}</strong>
-                                  {task.autoStart && (
-                                    <span
-                                      title="任务自动启动"
-                                      className="auto-mark"
-                                    >
-                                      A
+                                <div className="task-row-main">
+                                  <div className="task-row-top">
+                                    <span className="task-symbol">
+                                      <Icon name="terminal" size={16} />
                                     </span>
-                                  )}
+                                    <strong>{task.name}</strong>
+                                  </div>
+                                  <code>
+                                    {task.command.mode === "direct"
+                                      ? task.command.text
+                                      : task.command.parts
+                                          .map((p) =>
+                                            p.kind === "file"
+                                              ? data.config.files.find(
+                                                  (f) => f.id === p.file_id,
+                                                )?.name
+                                              : p.value,
+                                          )
+                                          .join(" ")}
+                                  </code>
                                 </div>
-                                <code>
-                                  {task.command.mode === "direct"
-                                    ? task.command.text
-                                    : task.command.parts
-                                        .map((p) =>
-                                          p.kind === "file"
-                                            ? data.config.files.find(
-                                                (f) => f.id === p.file_id,
-                                              )?.name
-                                            : p.value,
-                                        )
-                                        .join(" ")}
-                                </code>
+                                {task.autoStart && (
+                                  <span
+                                    title="任务自动启动"
+                                    className="auto-mark"
+                                  >
+                                    A
+                                  </span>
+                                )}
                               </div>
                               <div className="task-row-bottom">
                                 <Badge status={latestRun?.status} />
