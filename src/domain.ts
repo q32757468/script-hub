@@ -48,6 +48,17 @@ export type Snapshot = {
   root: string;
   runs: Run[];
 };
+export type UpdateInfo = {
+  currentVersion: string;
+  version: string;
+  date: string | null;
+  notes: string | null;
+};
+export type UpdateProgress = {
+  stage: "downloading" | "verifying" | "stopping" | "installing";
+  downloaded: number;
+  total: number | null;
+};
 export type Output = { stream: "stdout" | "stderr"; text: string; at: number };
 export const active = (status?: string) =>
   ["starting", "running", "stopping", "abnormal"].includes(status ?? "");
@@ -102,6 +113,53 @@ export function duration(run: Run, now = Date.now()): string {
 }
 export const dateTime = (t: number) =>
   new Date(t).toLocaleString("zh-CN", { hour12: false });
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return unit === 0
+    ? `${Math.round(value)} B`
+    : `${value.toFixed(1)} ${units[unit]}`;
+}
+
+export function updateProgressPercent(
+  progress: UpdateProgress | null,
+): number | null {
+  if (!progress) return null;
+  if (progress.stage !== "downloading") return 100;
+  if (!progress.total || progress.total <= 0) return null;
+  return Math.min(
+    100,
+    Math.round((progress.downloaded / progress.total) * 100),
+  );
+}
+
+export function updateStageText(progress: UpdateProgress | null): string {
+  if (!progress) return "准备更新…";
+  switch (progress.stage) {
+    case "downloading": {
+      const percent = updateProgressPercent(progress);
+      if (percent !== null && progress.total) {
+        return `正在下载安装包 ${percent}%（${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}）`;
+      }
+      return progress.downloaded > 0
+        ? `正在下载安装包（${formatBytes(progress.downloaded)}）…`
+        : "正在连接下载服务器…";
+    }
+    case "verifying":
+      return "正在校验更新包签名…";
+    case "stopping":
+      return "正在停止运行中的任务…";
+    case "installing":
+      return "正在启动安装程序并重启…";
+  }
+}
 
 export function defaultWorkspacePath(root: string, taskId: string): string {
   const separator = root.includes("\\") ? "\\" : "/";

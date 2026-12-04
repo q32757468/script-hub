@@ -53,14 +53,16 @@ pnpm tauri build
 
 本地构建的安装包输出位于 `src-tauri/target/release/bundle/`。桌面交互的人工验收清单位于实现说明中。
 
-## 发布 Windows 安装包
+## 发布 Windows 安装包与自动更新
 
-更新 `src-tauri/tauri.conf.json` 中的版本号并提交后，推送对应的 `v*` 标签，例如 `v0.1.0`。GitHub Actions 会创建对应的 GitHub Release，并上传一个 Windows x64 的 `*-setup.exe` 安装包。
+更新 `src-tauri/tauri.conf.json` 中的版本号并提交后，确保仓库 Actions Secrets 已配置 `TAURI_SIGNING_PRIVATE_KEY`（如私钥设置了密码，需同时配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），再推送对应的 `v*` 标签，例如 `v0.1.0`。GitHub Actions 会创建对应的 GitHub Release，并上传 Windows x64 的 `*-setup.exe` 安装包、`.sig` 签名文件与 `latest.json` 更新清单。
 
 ```sh
 git tag v0.1.0
 git push origin v0.1.0
 ```
+
+应用在启动时以及“应用设置 -> 版本与更新”中会从 GitHub Releases 的 `latest.json` 检查更新；点击安装后会在下载验签完成时先停止全部受管任务，再自动安装并重启。
 
 ## 数据
 
@@ -86,6 +88,7 @@ git push origin v0.1.0
 - `src-tauri/src/storage.rs`：原子写入、备份、冲突及恢复。
 - `src-tauri/src/hub.rs`：运行生命周期、历史、日志与文件管理。
 - `src-tauri/src/process.rs`、`windows_process.rs`：平台进程管理。
+- `src-tauri/src/updater.rs`：GitHub Release 更新检查、签名校验与停机后安装。
 - `src-tauri/src/lib.rs`：Tauri 命令、托盘、单实例和应用开机启动。
 
 当前应用标识为 `com.scripthub.app`；发布前请按实际归属修改。

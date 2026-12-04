@@ -36,5 +36,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBGQjBBOEZFMTc3OUM3MUQKUldRZHgza1gvcWl3RDk1N3Z0YkxwY2tQUnJPVzAzYTZFZ1B0RkNBWEZYS3kvcFZjNVVkMUw2LzYK",
+      "endpoints": [
+        "https://github.com/q32757468/script-hub/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

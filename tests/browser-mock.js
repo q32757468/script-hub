@@ -129,6 +129,12 @@
           return;
         case "reload_config":
           return;
+        case "plugin:app|version":
+          return "0.1.2";
+        case "check_update":
+          return window.__hubTest.update ?? null;
+        case "install_update":
+          return;
         case "plugin:event|listen":
           return args.handler;
         case "plugin:event|unlisten":

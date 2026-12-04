@@ -23,14 +23,74 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - run: pnpm install --frozen-lockfile
       - name: Build Windows x64 installer
-        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw 'Missing TAURI_SIGNING_PRIVATE_KEY secret.'
+          }
+          if ([string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
+            Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+          }
+          pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked
+          if ($LASTEXITCODE -ne 0) {
+            throw "tauri build failed with exit code $LASTEXITCODE."
+          }
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $installers = @(Get-ChildItem -Path 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis' -Filter '*-setup.exe' -File)
+          $ErrorActionPreference = 'Stop'
+          $bundleDir = 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis'
+          $installers = @(Get-ChildItem -Path $bundleDir -Filter '*-setup.exe' -File)
           if ($installers.Count -ne 1) {
             throw "Expected one NSIS installer, found $($installers.Count)."
           }
-          gh release create $env:GITHUB_REF_NAME $installers[0].FullName --verify-tag --generate-notes
+          $installer = $installers[0]
+          $sigPath = "$($installer.FullName).sig"
+          if (-not (Test-Path -LiteralPath $sigPath -PathType Leaf)) {
+            throw "Expected updater signature file at $sigPath."
+          }
+
+          gh release create $env:GITHUB_REF_NAME $installer.FullName $sigPath --verify-tag --generate-notes
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release create failed with exit code $LASTEXITCODE."
+          }
+
+          $release = gh release view $env:GITHUB_REF_NAME --json assets,body,publishedAt | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release view failed with exit code $LASTEXITCODE."
+          }
+          $exeAsset = @($release.assets | Where-Object { $_.name -like '*-setup.exe' })[0]
+          if (-not $exeAsset) {
+            throw 'Uploaded NSIS installer asset was not found on the GitHub Release.'
+          }
+
+          $tauriConf = Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $pubDate = if ($release.publishedAt) {
+            ([DateTimeOffset]$release.publishedAt).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          } else {
+            ([DateTimeOffset]::UtcNow).ToString('yyyy-MM-ddTHH:mm:ssZ')
+          }
+
+          $manifest = [ordered]@{
+            version = $tauriConf.version
+            notes = if ($release.body) { $release.body } else { '' }
+            pub_date = $pubDate
+            platforms = @{
+              'windows-x86_64' = @{
+                signature = (Get-Content -LiteralPath $sigPath -Raw).Trim()
+                url = $exeAsset.url
+              }
+            }
+          }
+          $manifestPath = Join-Path $bundleDir 'latest.json'
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
+          gh release upload $env:GITHUB_REF_NAME $manifestPath --clobber
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release upload failed with exit code $LASTEXITCODE."
+          }

@@ -2,6 +2,7 @@ mod hub;
 mod model;
 mod process;
 mod storage;
+mod updater;
 #[cfg(windows)]
 mod windows_process;
 
@@ -287,11 +288,14 @@ pub fn run() {
         )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::UpdateState::default())
         .setup(|app| {
             let dev = tauri::is_dev();
             let root = dirs::home_dir()
                 .ok_or("无法找到用户主目录")?
                 .join(".script-hub");
+            let relaunch_show = updater::consume_relaunch_marker(&root);
             let shared = Shared(Arc::new(Mutex::new(
                 Hub::open(root).map_err(std::io::Error::other)?,
             )));
@@ -343,7 +347,7 @@ pub fn run() {
             if valid && let Err(e) = apply_autostart(app.handle(), launch_at_login) {
                 shared.0.lock().unwrap().app_error = Some(e);
             }
-            if !std::env::args().any(|a| a == "--autostart") {
+            if relaunch_show || !std::env::args().any(|a| a == "--autostart") {
                 show(app.handle());
             }
             if valid {
@@ -381,7 +385,9 @@ pub fn run() {
             window_minimize,
             window_toggle_maximize,
             window_close,
-            window_is_maximized
+            window_is_maximized,
+            updater::check_update,
+            updater::install_update
         ])
         .build(context)
         .expect("无法初始化 Script Hub")

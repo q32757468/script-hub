@@ -4,6 +4,7 @@ import { classes } from "./classNames";
 
 const badgeVariants: Record<string, string> = {
   idle: "bg-[#e9edf469] text-muted",
+  info: "bg-blue-soft text-blue-deep",
   running: "bg-[#68c7ae18] text-status-success",
   succeeded: "bg-[#68c7ae18] text-status-success",
   failed: "bg-[#ee937e22] text-status-danger",

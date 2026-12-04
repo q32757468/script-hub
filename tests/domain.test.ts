@@ -9,6 +9,9 @@ import {
   defaultWorkspacePath,
   sameWorkspacePath,
   classifyTaskWorkspaceDeletion,
+  formatBytes,
+  updateProgressPercent,
+  updateStageText,
   type Run,
   type Task,
 } from "../src/domain.ts";
@@ -164,5 +167,42 @@ test("workspace path matching and deletion classification handle default, shared
       activeRun,
     ]).outcome,
     "shared",
+  );
+});
+
+test("update progress formatting handles download percentages and lifecycle stages", () => {
+  assert.equal(formatBytes(0), "0 B");
+  assert.equal(formatBytes(1536), "1.5 KB");
+  assert.equal(formatBytes(2 * 1024 * 1024), "2.0 MB");
+
+  assert.equal(updateProgressPercent(null), null);
+  assert.equal(
+    updateProgressPercent({ stage: "downloading", downloaded: 50, total: 200 }),
+    25,
+  );
+  assert.equal(
+    updateProgressPercent({
+      stage: "downloading",
+      downloaded: 50,
+      total: null,
+    }),
+    null,
+  );
+  assert.equal(
+    updateProgressPercent({ stage: "stopping", downloaded: 50, total: 200 }),
+    100,
+  );
+
+  assert.match(
+    updateStageText({
+      stage: "downloading",
+      downloaded: 1024 * 1024,
+      total: 4 * 1024 * 1024,
+    }),
+    /25%.*1\.0 MB \/ 4\.0 MB/,
+  );
+  assert.match(
+    updateStageText({ stage: "stopping", downloaded: 100, total: 100 }),
+    /停止运行中的任务/,
   );
 });

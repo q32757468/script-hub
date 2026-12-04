@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { call, desktop, emptySnapshot } from "./api";
 import {
@@ -12,12 +13,16 @@ import {
   defaultWorkspacePath,
   sameWorkspacePath,
   classifyTaskWorkspaceDeletion,
+  updateProgressPercent,
+  updateStageText,
   type Config,
   type Task,
   type Part,
   type Preview,
   type Output,
   type Snapshot,
+  type UpdateInfo,
+  type UpdateProgress,
 } from "./domain";
 import {
   Badge,
@@ -38,6 +43,8 @@ import {
 import { TitleBar } from "./components/TitleBar";
 
 type Page = "tasks" | "files" | "settings";
+type UpdateStatus =
+  "idle" | "checking" | "available" | "up-to-date" | "error" | "installing";
 type TaskActionKey = "save" | "start" | "stop" | "restart";
 type TaskContextMenuState = ContextMenuPosition & { taskId: string };
 type Confirmation = {
@@ -87,7 +94,20 @@ function App() {
   const [filter, setFilter] = useState("all");
   const [follow, setFollow] = useState(true);
   const [clock, setClock] = useState(Date.now());
+  const [appVersion, setAppVersion] = useState(desktop ? "" : "0.1.2");
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateError, setUpdateError] = useState("");
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(
+    null,
+  );
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [checkedAt, setCheckedAt] = useState<number | null>(null);
+  const updateBusyRef = useRef(false);
+  const updateInfoRef = useRef<UpdateInfo | null>(null);
+  const startupUpdateCheckedRef = useRef(false);
   const outputRef = useRef<HTMLDivElement>(null);
+  updateInfoRef.current = updateInfo;
   const preview = previewFor === JSON.stringify(draft) ? previewResult : null;
   const dirty = !!draft && JSON.stringify(draft) !== baseline;
   const taskRuns = data.runs.filter((r) => r.taskId === selected);
@@ -172,17 +192,80 @@ function App() {
       clearTimeout(timer);
     };
   }, [refresh]);
+  const checkForUpdates = useCallback(async (silent = false) => {
+    if (!desktop || updateBusyRef.current) return;
+    updateBusyRef.current = true;
+    setUpdateStatus("checking");
+    if (!silent) setUpdateError("");
+    try {
+      const next = await call<UpdateInfo | null>("check_update");
+      setCheckedAt(Date.now());
+      setUpdateError("");
+      if (next) {
+        setUpdateInfo(next);
+        setUpdateStatus("available");
+        setUpdateDismissed(false);
+        if (!silent) message.info(`发现新版本 v${next.version}`);
+      } else {
+        setUpdateInfo(null);
+        setUpdateStatus("up-to-date");
+        if (!silent) message.success("当前已是最新版本。");
+      }
+    } catch (e) {
+      if (silent) {
+        setUpdateStatus(updateInfoRef.current ? "available" : "idle");
+      } else {
+        const text = formatError(e);
+        setUpdateError(text);
+        setUpdateStatus(updateInfoRef.current ? "available" : "error");
+        message.error(text);
+      }
+    } finally {
+      updateBusyRef.current = false;
+    }
+  }, []);
+  const installUpdate = useCallback(async () => {
+    if (!desktop || updateBusyRef.current) return;
+    updateBusyRef.current = true;
+    setUpdateStatus("installing");
+    setUpdateError("");
+    setUpdateProgress({ stage: "downloading", downloaded: 0, total: null });
+    try {
+      await call("install_update");
+    } catch (e) {
+      const text = formatError(e);
+      setUpdateError(text);
+      setUpdateProgress(null);
+      setUpdateStatus(updateInfoRef.current ? "available" : "error");
+      message.error(text);
+    } finally {
+      updateBusyRef.current = false;
+    }
+  }, []);
   useEffect(() => {
     const timer = setInterval(() => setClock(Date.now()), 1000);
     if (!desktop) return () => clearInterval(timer);
-    const unlisten = listen<string>("hub-error", (event) =>
+    const unlistenError = listen<string>("hub-error", (event) =>
       message.error(formatError(event.payload)),
+    );
+    const unlistenProgress = listen<UpdateProgress>(
+      "update-progress",
+      (event) => setUpdateProgress(event.payload),
     );
     return () => {
       clearInterval(timer);
-      void unlisten.then((fn) => fn());
+      void unlistenError.then((fn) => fn());
+      void unlistenProgress.then((fn) => fn());
     };
   }, []);
+  useEffect(() => {
+    if (!desktop || startupUpdateCheckedRef.current) return;
+    startupUpdateCheckedRef.current = true;
+    void getVersion()
+      .then(setAppVersion)
+      .catch(() => setAppVersion("0.1.2"));
+    void checkForUpdates(true);
+  }, [checkForUpdates]);
   useEffect(() => {
     let disposed = false;
     setPreview(null);
@@ -439,6 +522,18 @@ function App() {
       message.success("已加载磁盘配置。任务自动启动不会再次触发。");
     }, "reload");
   const totalActive = data.runs.filter((r) => active(r.status)).length;
+  const requestInstallUpdate = () => {
+    if (totalActive > 0) {
+      setConfirm({
+        title: `安装 v${updateInfo?.version ?? ""} 更新？`,
+        body: `当前仍有 ${totalActive} 个运行实例。下载并校验安装包后，将先停止全部受管任务，再自动安装并重启软件。`,
+        label: "下载并安装",
+        action: () => void installUpdate(),
+      });
+    } else {
+      void installUpdate();
+    }
+  };
   const canCreateTask = desktop && !!data.root && !data.configError && !busy;
   const isNewTask =
     !!draft && !data.config.tasks.some((task) => task.id === draft.id);
@@ -690,6 +785,7 @@ function App() {
                   }
                 </span>
                 {p === "tasks" && <b>{data.config.tasks.length}</b>}
+                {p === "settings" && updateInfo && <b>新版</b>}
               </button>
             ))}
           </nav>
@@ -698,7 +794,7 @@ function App() {
               <span className="live-dot" />
               <span className="muted">{totalActive} 个运行实例</span>
             </div>
-            <small>Script Hub · v0.1.0</small>
+            <small>Script Hub{appVersion ? ` · v${appVersion}` : ""}</small>
           </div>
         </aside>
         <main
@@ -859,6 +955,51 @@ function App() {
             {data.appError && (
               <div className="banner info">{data.appError}</div>
             )}
+            {!isSettingsPage &&
+              updateInfo &&
+              (!updateDismissed || updateStatus === "installing") && (
+                <div className="banner info update-banner">
+                  <div className="update-banner-body">
+                    <strong>
+                      发现新版本 v{updateInfo.version}（当前 v
+                      {updateInfo.currentVersion}）
+                    </strong>
+                    {updateStatus === "installing" ? (
+                      <UpdateProgressBar progress={updateProgress} />
+                    ) : (
+                      <span>
+                        {updateInfo.notes?.trim()
+                          ? updateInfo.notes.trim().split(/\r?\n/)[0]
+                          : "来自 GitHub Release 的签名更新包已就绪，点击即可自动下载并安装。"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="button-row">
+                    <Button
+                      variant="primary"
+                      loading={updateStatus === "installing"}
+                      disabled={!desktop || updateStatus === "checking"}
+                      onClick={requestInstallUpdate}
+                    >
+                      {updateStatus === "installing" ? "正在更新…" : "立即更新"}
+                    </Button>
+                    {updateStatus !== "installing" && (
+                      <>
+                        <Button onClick={() => setPage("settings")}>
+                          查看详情
+                        </Button>
+                        <Button
+                          size="icon"
+                          icon="close"
+                          aria-label="暂不提示"
+                          title="暂不提示"
+                          onClick={() => setUpdateDismissed(true)}
+                        />
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
             {page === "tasks" && (
               <>
                 <div className="metrics">
@@ -1354,6 +1495,75 @@ function App() {
                   </div>
                   <p className="helper">
                     不自动安装运行环境与依赖，不自动重启失败任务。任务启动失败的具体原因会保存在运行记录中。
+                  </p>
+                </Card>
+                <Card className="settings-card">
+                  <h2>版本与更新</h2>
+                  <div className="setting-row">
+                    <div>
+                      <strong>当前版本</strong>
+                      <p>从 GitHub Releases 检查并安装签名更新包。</p>
+                    </div>
+                    <div className="update-version-meta">
+                      <strong>
+                        {appVersion ? `v${appVersion}` : "读取中…"}
+                      </strong>
+                      {updateInfo && (
+                        <Badge status="info">v{updateInfo.version} 可用</Badge>
+                      )}
+                      {!updateInfo && updateStatus === "up-to-date" && (
+                        <Badge status="succeeded">已是最新</Badge>
+                      )}
+                    </div>
+                  </div>
+                  {updateInfo && (
+                    <div className="update-panel">
+                      <div className="update-panel-header">
+                        <strong>新版本 v{updateInfo.version}</strong>
+                        {updateInfo.date && (
+                          <span className="muted">
+                            {Number.isNaN(Date.parse(updateInfo.date))
+                              ? updateInfo.date
+                              : dateTime(Date.parse(updateInfo.date))}
+                          </span>
+                        )}
+                      </div>
+                      {updateInfo.notes?.trim() && (
+                        <pre className="update-notes">
+                          {updateInfo.notes.trim()}
+                        </pre>
+                      )}
+                      {updateStatus === "installing" && (
+                        <UpdateProgressBar progress={updateProgress} />
+                      )}
+                    </div>
+                  )}
+                  {updateError && <p className="inline-error">{updateError}</p>}
+                  <div className="button-row">
+                    <Button
+                      icon="refresh"
+                      loading={updateStatus === "checking"}
+                      disabled={!desktop || updateStatus === "installing"}
+                      onClick={() => void checkForUpdates(false)}
+                    >
+                      {updateStatus === "checking" ? "正在检查…" : "检查更新"}
+                    </Button>
+                    {updateInfo && (
+                      <Button
+                        variant="primary"
+                        loading={updateStatus === "installing"}
+                        disabled={!desktop || updateStatus === "checking"}
+                        onClick={requestInstallUpdate}
+                      >
+                        {updateStatus === "installing"
+                          ? "正在更新…"
+                          : "下载并安装"}
+                      </Button>
+                    )}
+                  </div>
+                  <p className="helper">
+                    软件启动时会自动检查一次更新；安装前会先停止运行中的任务并重启软件。
+                    {checkedAt ? ` 上次检查：${dateTime(checkedAt)}` : ""}
                   </p>
                 </Card>
               </div>
@@ -2066,6 +2276,30 @@ function App() {
         onClose={() => setTaskContextMenu(null)}
       />
       <MessageHost />
+    </div>
+  );
+}
+
+function UpdateProgressBar({ progress }: { progress: UpdateProgress | null }) {
+  const percent = updateProgressPercent(progress);
+  return (
+    <div className="update-progress" aria-live="polite">
+      <div className="update-progress-meta">
+        <span>{updateStageText(progress)}</span>
+        {percent !== null && <b>{percent}%</b>}
+      </div>
+      <div
+        className="update-progress-track"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent ?? undefined}
+      >
+        <div
+          className={`update-progress-fill${percent === null ? " indeterminate" : ""}`}
+          style={percent === null ? undefined : { width: `${percent}%` }}
+        />
+      </div>
     </div>
   );
 }

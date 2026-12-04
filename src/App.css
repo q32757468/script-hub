@@ -1200,6 +1200,101 @@ nav {
 .settings-card > .settings-quit {
   margin-top: 12px;
 }
+.update-banner {
+  justify-content: space-between;
+}
+.update-banner-body {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.update-banner-body > span {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.update-version-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.update-panel {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--color-blue-soft);
+  border: 1px solid var(--color-blue-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.update-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--color-blue-deep);
+}
+.update-panel-header .muted {
+  font-size: 13px;
+  color: var(--color-muted);
+}
+.update-notes {
+  margin: 0;
+  max-height: 140px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-ink);
+}
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.update-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--color-blue-deep);
+}
+.update-progress-meta b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.update-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(79, 95, 190, 0.14);
+  overflow: hidden;
+  position: relative;
+}
+.update-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-blue);
+  transition: width 150ms ease;
+}
+.update-progress-fill.indeterminate {
+  width: 38%;
+  animation: update-indeterminate 1.2s ease-in-out infinite;
+}
+@keyframes update-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
 .path-box {
   display: block;
   background: #f0f4fc;
