@@ -235,6 +235,8 @@ fn recreate_and_show_main(app: &tauri::AppHandle) {
         }
     };
     NEEDS_GEOMETRY_RESTORE.store(true, Ordering::SeqCst);
+    // On Windows, reveal waits for page load or looks up MAIN_LABEL on the main thread.
+    #[cfg_attr(windows, allow(unused_variables))]
     let Ok(window) = builder.build() else {
         NEEDS_GEOMETRY_RESTORE.store(false, Ordering::SeqCst);
         PENDING_REVEAL.store(false, Ordering::SeqCst);
