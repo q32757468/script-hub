@@ -87,6 +87,7 @@ pub struct Shared(pub Arc<Mutex<Hub>>);
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub config: Config,
+    pub files: Vec<ImportedFile>,
     pub config_error: Option<String>,
     pub runtime_error: Option<String>,
     pub app_error: Option<String>,
@@ -147,15 +148,16 @@ impl Hub {
         }
         Ok(hub)
     }
-    pub fn snapshot(&self) -> Snapshot {
-        Snapshot {
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        Ok(Snapshot {
             config: self.config.clone(),
+            files: list_files(&self.store.root)?,
             config_error: self.config_error.clone(),
             runtime_error: self.runtime_error.clone(),
             app_error: self.app_error.clone(),
             root: self.store.root.to_string_lossy().into(),
             runs: self.runs.clone(),
-        }
+        })
     }
     pub fn persist(&mut self) -> Result<()> {
         if !self.runtime_loaded {
@@ -181,26 +183,9 @@ impl Hub {
             return Err(e.clone());
         }
         for run in &self.runs {
-            if active(&run.status) {
-                if !config.tasks.iter().any(|t| t.id == run.task_id) {
-                    return Err("运行中的任务必须先停止才能删除".into());
-                }
-                if let Command::Composed { parts } = &run.snapshot.command {
-                    for part in parts {
-                        if let Part::File { file_id } = part
-                            && !config.files.iter().any(|f| &f.id == file_id)
-                        {
-                            return Err("运行实例仍引用该文件，请先停止任务".into());
-                        }
-                    }
-                }
+            if active(&run.status) && !config.tasks.iter().any(|t| t.id == run.task_id) {
+                return Err("运行中的任务必须先停止才能删除".into());
             }
-        }
-        // File identity and storage names are managed only through import/replace/delete.
-        if serde_json::to_value(&config.files).unwrap()
-            != serde_json::to_value(&self.config.files).unwrap()
-        {
-            return Err("请通过文件管理修改导入文件".into());
         }
         self.store.save(&config, overwrite)?;
         let previous_tasks = std::mem::replace(&mut self.config, config).tasks;
@@ -261,90 +246,79 @@ impl Hub {
         self.config_error = None;
         Ok(())
     }
-    pub fn import(&mut self, source: PathBuf, replace: Option<String>) -> Result<()> {
+    fn task_references_file(task: &Task, file_id: &str) -> bool {
+        matches!(&task.command, Command::Composed { parts } if parts.iter().any(|p| matches!(p, Part::File { file_id: id } if same_file_id(id, file_id))))
+    }
+    fn file_referenced_by_active_run(&self, file_id: &str) -> bool {
+        self.runs.iter().any(|r| {
+            active(&r.status)
+                && (Self::task_references_file(&r.snapshot, file_id)
+                    || self
+                        .config
+                        .tasks
+                        .iter()
+                        .any(|t| t.id == r.task_id && Self::task_references_file(t, file_id)))
+        })
+    }
+    pub fn import(&mut self, source: PathBuf, overwrite: bool) -> Result<()> {
         if self.config_error.is_some() {
             return Err("请先恢复有效配置".into());
         }
         if !fs::metadata(&source).map_err(|e| e.to_string())?.is_file() {
             return Err("仅支持导入普通文件".into());
         }
-        let mut config = self.config.clone();
-        let file = if let Some(file_id) = replace {
-            let referenced = |task: &Task| matches!(&task.command, Command::Composed { parts } if parts.iter().any(|p| matches!(p, Part::File { file_id: id } if id == &file_id)));
-            if self.runs.iter().any(|r| {
-                active(&r.status)
-                    && (referenced(&r.snapshot)
-                        || self
-                            .config
-                            .tasks
-                            .iter()
-                            .any(|t| t.id == r.task_id && referenced(t)))
-            }) {
-                return Err("引用该文件的任务正在运行，无法替换".into());
+        let files_dir = self.store.root.join("files");
+        fs::create_dir_all(&files_dir).map_err(|e| e.to_string())?;
+        let name = source
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("文件名必须为有效的 Unicode")?
+            .to_string();
+        if !valid_file_name(&name) || ignored_file_name(&name) {
+            return Err("文件名无效或不受支持".into());
+        }
+        if let Some(existing) = list_files(&self.store.root)?
+            .into_iter()
+            .find(|f| same_file_id(&f.id, &name))
+        {
+            let dest = files_dir.join(&existing.id);
+            if same_path(&source, &dest) {
+                return Err("该文件已在导入目录中".into());
             }
-            config
-                .files
-                .iter()
-                .find(|f| f.id == file_id)
-                .cloned()
-                .ok_or("导入文件不存在")?
-        } else {
-            let name = source
-                .file_name()
-                .and_then(|s| s.to_str())
-                .ok_or("文件名必须为有效的 Unicode")?
-                .to_string();
-            let file = ImportedFile {
-                id: id(),
-                name: name.clone(),
-                stored_name: name,
-            };
-            config.files.push(file.clone());
-            file
-        };
-        config.validate(&self.store.root)?;
-        // Detect external edits even when replacing content with stable file identity.
-        if fs::read(self.store.path()).ok() != self.store.disk {
-            return Err("CONFIG_CONFLICT：请先处理外部配置修改".into());
+            if self.file_referenced_by_active_run(&existing.id) {
+                return Err("引用该文件的任务正在运行，无法覆盖".into());
+            }
+            if !overwrite {
+                return Err(format!("FILE_EXISTS：{}", existing.id));
+            }
+            return atomic_copy(&source, &dest);
         }
-        let dir = self.store.root.join("files").join(&file.id);
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let dest = dir.join(&file.stored_name);
-        let staged = dir.join(format!("{}.import", id()));
-        atomic_copy(&source, &staged)?;
-        // Commit config before publishing a new import; roll back on failure.
-        if let Err(e) = self.store.save(&config, false) {
-            let _ = fs::remove_file(staged);
-            return Err(e);
-        }
-        let result = atomic_copy(&staged, &dest);
-        let _ = fs::remove_file(staged);
-        if let Err(e) = result {
-            let old = self.config.clone();
-            self.store.save(&old, false)?;
-            return Err(e);
-        }
-        self.config = config;
-        Ok(())
+        atomic_copy(&source, &files_dir.join(&name))
     }
     pub fn delete_file(&mut self, file_id: &str) -> Result<()> {
-        let referenced = |task: &Task| matches!(&task.command, Command::Composed { parts } if parts.iter().any(|p| matches!(p, Part::File { file_id: id } if id == file_id)));
-        if self.config.tasks.iter().any(referenced)
+        if self.config_error.is_some() {
+            return Err("请先恢复有效配置".into());
+        }
+        if !valid_file_name(file_id) {
+            return Err("文件名无效".into());
+        }
+        if self
+            .config
+            .tasks
+            .iter()
+            .any(|t| Self::task_references_file(t, file_id))
             || self
                 .runs
                 .iter()
-                .any(|r| active(&r.status) && referenced(&r.snapshot))
+                .any(|r| active(&r.status) && Self::task_references_file(&r.snapshot, file_id))
         {
             return Err("请先解除所有任务对该文件的引用，并停止引用它的运行实例".into());
         }
-        if !self.config.files.iter().any(|f| f.id == file_id) {
-            return Err("文件不存在".into());
-        }
-        let mut config = self.config.clone();
-        config.files.retain(|f| f.id != file_id);
-        self.store.save(&config, false)?;
-        self.config = config;
-        fs::remove_dir_all(self.store.root.join("files").join(file_id))
+        let existing = list_files(&self.store.root)?
+            .into_iter()
+            .find(|f| same_file_id(&f.id, file_id))
+            .ok_or("文件不存在")?;
+        fs::remove_file(self.store.root.join("files").join(&existing.id))
             .map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -440,8 +414,8 @@ impl Shared {
             .find(|t| t.id == task_id)
             .cloned()
             .ok_or("任务不存在")?;
-        let attempt = render(&task, &hub.config, &hub.store.root, true);
-        let preview = render(&task, &hub.config, &hub.store.root, false)?;
+        let attempt = render(&task, &hub.store.root, true);
+        let preview = render(&task, &hub.store.root, false)?;
         let run_id = id();
         let mut run = Run {
             id: run_id.clone(),
@@ -754,36 +728,252 @@ fn remove_workspace_dir(path: &Path) -> Result<()> {
     }
 }
 
+/// Decodes streaming stdout/stderr bytes, preserving UTF-8 and falling back to
+/// the Windows console/system code page per line when bytes are not valid UTF-8.
+struct OutputDecoder<F, L> {
+    pending: Vec<u8>,
+    line_is_fallback: bool,
+    uses_dbcs: bool,
+    decode_fallback: F,
+    is_lead_byte: L,
+}
+
+impl<F, L> OutputDecoder<F, L>
+where
+    F: FnMut(&[u8]) -> String,
+    L: FnMut(u8) -> bool,
+{
+    fn new(uses_dbcs: bool, decode_fallback: F, is_lead_byte: L) -> Self {
+        Self {
+            pending: Vec::new(),
+            line_is_fallback: false,
+            uses_dbcs,
+            decode_fallback,
+            is_lead_byte,
+        }
+    }
+
+    fn complete_fallback_len(&mut self) -> usize {
+        if self.uses_dbcs {
+            let mut i = 0;
+            while i < self.pending.len() {
+                if (self.is_lead_byte)(self.pending[i]) {
+                    if i + 1 < self.pending.len() {
+                        i += 2;
+                    } else {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            i
+        } else {
+            self.pending.len() - trailing_incomplete_utf8_len(&self.pending)
+        }
+    }
+
+    fn flush_fallback_prefix(&mut self, out: &mut String) {
+        let complete_len = self.complete_fallback_len();
+        if complete_len > 0 {
+            out.push_str(&(self.decode_fallback)(&self.pending[..complete_len]));
+            self.pending.drain(..complete_len);
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Option<String> {
+        self.pending.extend_from_slice(chunk);
+        let mut out = String::new();
+
+        if let Some(last_nl) = self.pending.iter().rposition(|&b| b == b'\n') {
+            for line in self.pending[..=last_nl].split_inclusive(|&b| b == b'\n') {
+                decode_line_segment(
+                    &mut self.decode_fallback,
+                    self.line_is_fallback,
+                    line,
+                    &mut out,
+                );
+                self.line_is_fallback = false;
+            }
+            self.pending.drain(..=last_nl);
+        }
+
+        if !self.pending.is_empty() {
+            if self.line_is_fallback {
+                self.flush_fallback_prefix(&mut out);
+            } else {
+                match std::str::from_utf8(&self.pending) {
+                    Ok(s) => {
+                        out.push_str(s);
+                        self.pending.clear();
+                    }
+                    Err(e) if e.error_len().is_none() => {
+                        let valid_len = e.valid_up_to();
+                        if valid_len > 0 {
+                            let s = std::str::from_utf8(&self.pending[..valid_len]).unwrap();
+                            out.push_str(s);
+                            self.pending.drain(..valid_len);
+                        }
+                    }
+                    Err(_) => {
+                        self.line_is_fallback = true;
+                        self.flush_fallback_prefix(&mut out);
+                    }
+                }
+            }
+        }
+
+        (!out.is_empty()).then_some(out)
+    }
+
+    fn finish(&mut self) -> Option<String> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let remaining = std::mem::take(&mut self.pending);
+        let mut out = String::new();
+        decode_line_segment(
+            &mut self.decode_fallback,
+            self.line_is_fallback,
+            &remaining,
+            &mut out,
+        );
+        self.line_is_fallback = false;
+        (!out.is_empty()).then_some(out)
+    }
+}
+
+fn decode_line_segment<F>(
+    decode_fallback: &mut F,
+    force_fallback: bool,
+    bytes: &[u8],
+    out: &mut String,
+) where
+    F: FnMut(&[u8]) -> String,
+{
+    if force_fallback {
+        out.push_str(&decode_fallback(bytes));
+    } else if let Ok(s) = std::str::from_utf8(bytes) {
+        out.push_str(s);
+    } else {
+        out.push_str(&decode_fallback(bytes));
+    }
+}
+
+fn trailing_incomplete_utf8_len(bytes: &[u8]) -> usize {
+    let start = bytes.len().saturating_sub(3);
+    for pos in start..bytes.len() {
+        if let Err(e) = std::str::from_utf8(&bytes[pos..])
+            && e.error_len().is_none()
+            && e.valid_up_to() == 0
+        {
+            return bytes.len() - pos;
+        }
+    }
+    0
+}
+
+#[cfg(windows)]
+fn windows_fallback_codepage() -> Option<u32> {
+    use windows_sys::Win32::Globalization::{GetACP, GetOEMCP};
+    let oem = unsafe { GetOEMCP() };
+    if oem != 0 && oem != 65001 {
+        return Some(oem);
+    }
+    let acp = unsafe { GetACP() };
+    if acp != 0 && acp != 65001 {
+        return Some(acp);
+    }
+    None
+}
+
+#[cfg(windows)]
+fn is_dbcs_codepage(codepage: u32) -> bool {
+    use windows_sys::Win32::Globalization::{CPINFO, GetCPInfo};
+    let mut info: CPINFO = unsafe { std::mem::zeroed() };
+    unsafe { GetCPInfo(codepage, &mut info) != 0 && info.MaxCharSize == 2 }
+}
+
+#[cfg(windows)]
+fn is_windows_lead_byte(codepage: u32, byte: u8) -> bool {
+    use windows_sys::Win32::Globalization::IsDBCSLeadByteEx;
+    unsafe { IsDBCSLeadByteEx(codepage, byte) != 0 }
+}
+
+#[cfg(windows)]
+fn decode_windows_codepage(codepage: u32, bytes: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::MultiByteToWideChar;
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let Ok(len) = i32::try_from(bytes.len()) else {
+        return String::from_utf8_lossy(bytes).into_owned();
+    };
+    let wide_len =
+        unsafe { MultiByteToWideChar(codepage, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
+    if wide_len <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let mut wide = vec![0u16; wide_len as usize];
+    let written = unsafe {
+        MultiByteToWideChar(
+            codepage,
+            0,
+            bytes.as_ptr(),
+            len,
+            wide.as_mut_ptr(),
+            wide_len,
+        )
+    };
+    if written <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    String::from_utf16_lossy(&wide[..written as usize])
+}
+
+#[cfg(windows)]
+fn platform_output_decoder() -> OutputDecoder<impl FnMut(&[u8]) -> String, impl FnMut(u8) -> bool> {
+    let codepage = windows_fallback_codepage();
+    let uses_dbcs = codepage.is_some_and(is_dbcs_codepage);
+    OutputDecoder::new(
+        uses_dbcs,
+        move |bytes| match codepage {
+            Some(cp) => decode_windows_codepage(cp, bytes),
+            None => String::from_utf8_lossy(bytes).into_owned(),
+        },
+        move |byte| codepage.is_some_and(|cp| is_windows_lead_byte(cp, byte)),
+    )
+}
+
+#[cfg(not(windows))]
+fn platform_output_decoder() -> OutputDecoder<impl FnMut(&[u8]) -> String, impl FnMut(u8) -> bool> {
+    OutputDecoder::new(
+        false,
+        |bytes| String::from_utf8_lossy(bytes).into_owned(),
+        |_| false,
+    )
+}
+
 fn read_output(shared: Shared, run_id: String, stream: &str, mut reader: Box<dyn Read + Send>) {
     let mut buf = [0; 8192];
-    let mut pending = Vec::new();
+    let mut decoder = platform_output_decoder();
     loop {
         match reader.read(&mut buf) {
             Ok(0) => {
-                if !pending.is_empty() {
-                    append_output(&shared, &run_id, stream, &String::from_utf8_lossy(&pending));
+                if let Some(text) = decoder.finish() {
+                    append_output(&shared, &run_id, stream, &text);
                 }
                 break;
             }
             Ok(n) => {
-                pending.extend_from_slice(&buf[..n]);
-                // Preserve UTF-8 sequences split across pipe reads, replace invalid bytes.
-                let valid_len = match std::str::from_utf8(&pending) {
-                    Ok(_) => pending.len(),
-                    Err(e) if e.error_len().is_none() => e.valid_up_to(),
-                    Err(_) => pending.len(),
-                };
-                if valid_len > 0 {
-                    append_output(
-                        &shared,
-                        &run_id,
-                        stream,
-                        &String::from_utf8_lossy(&pending[..valid_len]),
-                    );
-                    pending.drain(..valid_len);
+                if let Some(text) = decoder.push(&buf[..n]) {
+                    append_output(&shared, &run_id, stream, &text);
                 }
             }
             Err(e) => {
+                if let Some(text) = decoder.finish() {
+                    append_output(&shared, &run_id, stream, &text);
+                }
                 append_output(
                     &shared,
                     &run_id,
@@ -951,39 +1141,114 @@ mod tests {
     }
 
     #[test]
-    fn file_references_prevent_deletion_and_replacement_keeps_path() {
+    fn flat_files_support_manual_placement_overwrite_and_reference_protection() {
         let f = Fixture::new("echo test");
         let source = f.root.join("data.txt");
         fs::write(&source, "first").unwrap();
-        let mut hub = f.shared.0.lock().unwrap();
-        hub.import(source.clone(), None).unwrap();
-        hub.import(source.clone(), None).unwrap();
-        let file = hub.config.files[0].clone();
-        assert_ne!(file.id, hub.config.files[1].id);
-        fs::write(&source, "replacement").unwrap();
-        hub.import(source, Some(file.id.clone())).unwrap();
-        assert_eq!(
-            fs::read_to_string(
-                hub.store
-                    .root
-                    .join("files")
-                    .join(&file.id)
-                    .join(&file.stored_name)
-            )
-            .unwrap(),
-            "replacement"
-        );
-        hub.config.tasks[0].command = Command::Composed {
-            parts: vec![
-                Part::Program {
-                    value: "echo".into(),
+        {
+            let mut hub = f.shared.0.lock().unwrap();
+            hub.import(source.clone(), false).unwrap();
+            assert_eq!(
+                fs::read_to_string(hub.store.root.join("files").join("data.txt")).unwrap(),
+                "first"
+            );
+            assert!(
+                !serde_json::to_value(&hub.config)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .contains_key("files")
+            );
+
+            // Duplicate filename requires explicit overwrite.
+            let dup = f.root.join("other/data.txt");
+            fs::create_dir_all(dup.parent().unwrap()).unwrap();
+            fs::write(&dup, "second").unwrap();
+            assert_eq!(
+                hub.import(dup.clone(), false).unwrap_err(),
+                "FILE_EXISTS：data.txt"
+            );
+            hub.import(dup, true).unwrap();
+            assert_eq!(
+                fs::read_to_string(hub.store.root.join("files").join("data.txt")).unwrap(),
+                "second"
+            );
+
+            // Manually placed files show up in snapshot; subdirectories are ignored.
+            fs::write(hub.store.root.join("files").join("manual.py"), "print(1)").unwrap();
+            fs::create_dir_all(hub.store.root.join("files").join("subdir")).unwrap();
+            let snap_files: Vec<_> = hub
+                .snapshot()
+                .unwrap()
+                .files
+                .into_iter()
+                .map(|file| file.id)
+                .collect();
+            assert_eq!(snap_files, vec!["data.txt", "manual.py"]);
+
+            // Referenced files cannot be deleted via delete_file.
+            let mut next = hub.config.clone();
+            next.tasks[0].command = Command::Composed {
+                parts: vec![
+                    Part::Program {
+                        value: "echo".into(),
+                    },
+                    Part::File {
+                        file_id: "data.txt".into(),
+                    },
+                ],
+            };
+            hub.save(next.clone(), false).unwrap();
+            assert!(hub.delete_file("data.txt").unwrap_err().contains("引用"));
+            hub.delete_file("manual.py").unwrap();
+            assert!(!hub.store.root.join("files").join("manual.py").exists());
+
+            // Active run referencing data.txt blocks overwriting it.
+            let snap_task = next.tasks[0].clone();
+            hub.runs.push(Run {
+                id: "active-file-run".into(),
+                task_id: snap_task.id.clone(),
+                task_name: snap_task.name.clone(),
+                preview: PreviewRecord {
+                    command: "echo data.txt".into(),
+                    working_directory: snap_task.working_directory.clone(),
+                    environment: BTreeMap::new(),
                 },
-                Part::File {
-                    file_id: file.id.clone(),
-                },
-            ],
-        };
-        assert!(hub.delete_file(&file.id).unwrap_err().contains("引用"));
+                snapshot: snap_task,
+                status: "running".into(),
+                started_at: now(),
+                ended_at: None,
+                exit_code: None,
+                pid: None,
+                message: None,
+                truncated: false,
+            });
+            let active_dup = f.root.join("other/data.txt");
+            assert!(
+                hub.import(active_dup, true)
+                    .unwrap_err()
+                    .contains("正在运行")
+            );
+            hub.runs.clear();
+        }
+
+        // Externally deleting a referenced file never breaks Hub::open or saving other tasks,
+        // and only fails when starting the task with the missing file.
+        fs::remove_file(f.root.join("files").join("data.txt")).unwrap();
+        let reopened = Hub::open(f.root.clone()).unwrap();
+        assert!(reopened.config_error.is_none());
+        let shared = Shared(Arc::new(Mutex::new(reopened)));
+        {
+            let mut hub = shared.0.lock().unwrap();
+            let mut edited = hub.config.clone();
+            edited.tasks[0].name = "仍可保存".into();
+            hub.save(edited, false).unwrap();
+        }
+        assert!(shared.start("task").unwrap_err().contains("data.txt"));
+        let mut hub = shared.0.lock().unwrap();
+        assert_eq!(hub.runs[0].status, "failed");
+        assert!(hub.runs[0].message.as_deref().unwrap().contains("data.txt"));
+        hub.controls.clear();
     }
 
     #[cfg(unix)]
@@ -1332,5 +1597,174 @@ mod tests {
         fs::set_permissions(&ws_locked, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(err.contains("无法删除默认工作目录"));
         assert!(!hub.config.tasks.iter().any(|t| t.id == "locked-task"));
+    }
+
+    fn decode_test_gbk(bytes: &[u8]) -> String {
+        let mut out = String::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] < 0x80 {
+                out.push(bytes[i] as char);
+                i += 1;
+            } else if i + 1 < bytes.len() {
+                let ch = match [bytes[i], bytes[i + 1]] {
+                    [0xce, 0xde] => '无',
+                    [0xb7, 0xa8] => '法',
+                    [0xd4, 0xcb] => '运',
+                    [0xd0, 0xd0] => '行',
+                    [0xbd, 0xc5] => '脚',
+                    [0xb1, 0xbe] => '本',
+                    [0xd2, 0xbb] => '一',
+                    [0x81, 0x40] => '丂',
+                    _ => '\u{FFFD}',
+                };
+                out.push(ch);
+                i += 2;
+            } else {
+                out.push('\u{FFFD}');
+                i += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn decoder_preserves_split_utf8_and_non_newline_ascii() {
+        let mut dec = OutputDecoder::new(
+            false,
+            |b| String::from_utf8_lossy(b).into_owned(),
+            |_| false,
+        );
+        assert_eq!(dec.push(b"ready").as_deref(), Some("ready"));
+        assert_eq!(dec.push(b"\xe4\xb8"), None);
+        assert_eq!(dec.push(b"\xad\xe6").as_deref(), Some("中"));
+        assert_eq!(dec.push(b"\x96\x87\n").as_deref(), Some("文\n"));
+
+        // Invalid UTF-8 byte followed by split 3-byte UTF-8 keeps trailing sequence intact.
+        assert_eq!(dec.push(b"\xff\xe4\xb8").as_deref(), Some("\u{FFFD}"));
+        assert_eq!(dec.push(b"\xad\n").as_deref(), Some("中\n"));
+        assert_eq!(dec.finish(), None);
+    }
+
+    #[test]
+    fn decoder_handles_dbcs_splits_mixed_utf8_lines_and_line_memory() {
+        let mut dec = OutputDecoder::new(true, decode_test_gbk, |b| (0x81..=0xfe).contains(&b));
+
+        // 2-byte GBK split across reads without newline, plus line_is_fallback memory
+        // preventing [0xd2, 0xbb, b'\n'] ("一\n") from colliding with UTF-8 ("һ\n").
+        assert_eq!(dec.push(b"\xce\xde\xb7").as_deref(), Some("无"));
+        assert_eq!(dec.push(b"\xa8\xd2").as_deref(), Some("法"));
+        assert_eq!(dec.push(b"\xbb\r\n").as_deref(), Some("一\r\n"));
+
+        // Mixed UTF-8 line and GBK line inside a single chunk, plus trailing non-newline GBK.
+        assert_eq!(
+            dec.push(b"\xe4\xb8\xad\xe6\x96\x87\n\xd4\xcb\xd0\xd0\r\n\xbd\xc5")
+                .as_deref(),
+            Some("中文\n运行\r\n脚")
+        );
+        // Trail byte in ASCII range (0x40 in 0x81 0x40 "丂") followed by dangling lead byte.
+        assert_eq!(dec.push(b"\xb1\xbe\x81\x40\xce").as_deref(), Some("本丂"));
+        assert_eq!(dec.push(b"\xde").as_deref(), Some("无"));
+        assert_eq!(dec.finish(), None);
+
+        // Unpaired trailing DBCS lead byte flushes cleanly at EOF.
+        assert_eq!(dec.push(b"\xce"), None);
+        assert_eq!(dec.finish().as_deref(), Some("\u{FFFD}"));
+    }
+
+    #[test]
+    fn read_output_persists_split_multibyte_stream() {
+        struct ChunkedReader<'a> {
+            chunks: &'a [&'a [u8]],
+            index: usize,
+        }
+        impl Read for ChunkedReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.index >= self.chunks.len() {
+                    return Ok(0);
+                }
+                let chunk = self.chunks[self.index];
+                self.index += 1;
+                buf[..chunk.len()].copy_from_slice(chunk);
+                Ok(chunk.len())
+            }
+        }
+
+        let f = Fixture::new("echo test");
+        let run_id = {
+            let mut hub = f.shared.0.lock().unwrap();
+            let task = hub.config.tasks[0].clone();
+            hub.runs.push(Run {
+                id: "decode-run".into(),
+                task_id: task.id.clone(),
+                task_name: task.name.clone(),
+                preview: PreviewRecord {
+                    command: "echo test".into(),
+                    working_directory: task.working_directory.clone(),
+                    environment: BTreeMap::new(),
+                },
+                snapshot: task,
+                status: "succeeded".into(),
+                started_at: now(),
+                ended_at: Some(now()),
+                exit_code: Some(0),
+                pid: None,
+                message: None,
+                truncated: false,
+            });
+            "decode-run".to_string()
+        };
+        let reader = ChunkedReader {
+            chunks: &[b"\xe4\xb8", b"\xad\xe6\x96\x87\n", b"done"],
+            index: 0,
+        };
+        read_output(f.shared.clone(), run_id.clone(), "stdout", Box::new(reader));
+        let raw = f.shared.0.lock().unwrap().output(&run_id).unwrap();
+        let combined: String = raw
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<serde_json::Value>(l).unwrap()["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(combined, "中文\ndone");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_codepage_936_decodes_powershell_gbk_message() {
+        let gbk = [
+            0xce, 0xde, 0xb7, 0xa8, 0xd4, 0xcb, 0xd0, 0xd0, 0xbd, 0xc5, 0xb1, 0xbe, 0x20, 0x53,
+            0x74, 0x61, 0x72, 0x74, 0x2d, 0x45, 0x64, 0x67, 0x65, 0x43, 0x64, 0x70, 0x50, 0x6f,
+            0x72, 0x74, 0x46, 0x6f, 0x72, 0x77, 0x61, 0x72, 0x64, 0x2e, 0x70, 0x73, 0x31, 0xa1,
+            0xa3, 0xb4, 0xcb, 0xbd, 0xc5, 0xb1, 0xbe, 0xb0, 0xfc, 0xba, 0xac, 0xd0, 0xe8, 0xd2,
+            0xaa, 0xb9, 0xdc, 0xc0, 0xed, 0xd4, 0xb1, 0xc8, 0xa8, 0xcf, 0xde, 0xb5, 0xc4, 0x20,
+            0x22, 0x23, 0x72, 0x65, 0x71, 0x75, 0x69, 0x72, 0x65, 0x73, 0x22, 0x20, 0xd3, 0xef,
+            0xbe, 0xe4, 0xa1, 0xa3, 0x0d, 0x0a,
+        ];
+        assert!(is_dbcs_codepage(936));
+        assert!(is_windows_lead_byte(936, 0xce));
+        assert!(!is_windows_lead_byte(936, b'A'));
+
+        let mut dec = OutputDecoder::new(
+            true,
+            |b| decode_windows_codepage(936, b),
+            |b| is_windows_lead_byte(936, b),
+        );
+        let mut decoded = String::new();
+        for chunk in gbk.chunks(5) {
+            if let Some(text) = dec.push(chunk) {
+                decoded.push_str(&text);
+            }
+        }
+        if let Some(text) = dec.finish() {
+            decoded.push_str(&text);
+        }
+        assert_eq!(
+            decoded,
+            "无法运行脚本 Start-EdgeCdpPortForward.ps1。此脚本包含需要管理员权限的 \"#requires\" 语句。\r\n"
+        );
     }
 }

@@ -12,6 +12,9 @@ import {
   dateTime,
   defaultWorkspacePath,
   sameWorkspacePath,
+  sameFileId,
+  findImportedFile,
+  missingTaskFiles,
   classifyTaskWorkspaceDeletion,
   updateProgressPercent,
   updateStageText,
@@ -116,26 +119,34 @@ function App() {
   const running = taskRuns.find((r) => active(r.status));
   const names = draft ? variableNames(draft) : [];
   const missing = draft ? missingVariables(draft) : [];
+  const missingFiles = draft
+    ? missingTaskFiles(data.root, draft, data.files)
+    : [];
   const refresh = useCallback(async () => {
     if (!desktop) return emptySnapshot;
     const next = await call<Snapshot>("snapshot");
     setData((previous) => {
       const configIdentical =
         JSON.stringify(previous.config) === JSON.stringify(next.config);
+      const filesIdentical =
+        JSON.stringify(previous.files) === JSON.stringify(next.files);
       const runsIdentical =
         JSON.stringify(previous.runs) === JSON.stringify(next.runs);
       if (
         configIdentical &&
+        filesIdentical &&
         runsIdentical &&
         previous.root === next.root &&
         previous.configError === next.configError &&
-        previous.runtimeError === next.runtimeError
+        previous.runtimeError === next.runtimeError &&
+        previous.appError === next.appError
       ) {
         return previous;
       }
       return {
         ...next,
         config: configIdentical ? previous.config : next.config,
+        files: filesIdentical ? previous.files : next.files,
         runs: runsIdentical ? previous.runs : next.runs,
       };
     });
@@ -267,6 +278,12 @@ function App() {
     void checkForUpdates(true);
   }, [checkForUpdates]);
   useEffect(() => {
+    if (!desktop || page !== "files") return;
+    void refresh().catch((e) => {
+      message.error(formatError(e), { key: "files-refresh" });
+    });
+  }, [page, refresh]);
+  useEffect(() => {
     let disposed = false;
     setPreview(null);
     setPreviewError("");
@@ -287,7 +304,7 @@ function App() {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [draft, data.config.files]);
+  }, [draft, data.files]);
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -482,16 +499,36 @@ function App() {
     const path = await call<string | null>("choose_path", { directory: true });
     if (path && draft) setDraft({ ...draft, workingDirectory: path });
   }
-  async function importFile(replace: string | null = null) {
+  async function importFile() {
     const source = await call<string | null>("choose_path", {
       directory: false,
     });
-    if (source) {
-      await call("import_file", { source, replace });
+    if (!source) return;
+    try {
+      await call("import_file", { source, overwrite: false });
       await refresh();
-      message.success(
-        replace ? "文件已替换，原存储路径与引用保持不变。" : "文件已导入。",
-      );
+      message.success("文件已导入。");
+    } catch (e) {
+      const text = formatError(e);
+      if (text.startsWith("FILE_EXISTS：")) {
+        const existingName = text.slice("FILE_EXISTS：".length);
+        setConfirm({
+          title: "覆盖同名文件？",
+          body: `files 目录中已存在「${existingName}」。继续导入将覆盖其内容，引用该文件名的任务将使用新内容。`,
+          label: "覆盖文件",
+          action: () =>
+            void work(async () => {
+              await call("import_file", {
+                source,
+                overwrite: true,
+              });
+              await refresh();
+              message.success("已覆盖同名文件。");
+            }),
+        });
+        return;
+      }
+      throw e;
     }
   }
   function updatePart(index: number, part: Part) {
@@ -509,9 +546,9 @@ function App() {
     ];
     setDraft({ ...draft, command: { mode: "composed", parts } });
   }
-  const openDirectory = (fileId: string | null = null) =>
+  const openDirectory = (target: "root" | "files" = "root") =>
     work(async () => {
-      await call("open_directory", { fileId });
+      await call("open_directory", { target });
     });
   const reload = () =>
     work(async () => {
@@ -542,6 +579,7 @@ function App() {
     busy ||
     !draft?.name.trim() ||
     missing.length > 0 ||
+    missingFiles.length > 0 ||
     !!previewError ||
     !preview?.command.trim() ||
     !!data.configError ||
@@ -552,7 +590,11 @@ function App() {
     running.status === "stopping" ||
     running.status === "abnormal";
   const restartDisabled =
-    busy || !running || missing.length > 0 || running.status === "abnormal";
+    busy ||
+    !running ||
+    missing.length > 0 ||
+    missingFiles.length > 0 ||
+    running.status === "abnormal";
 
   const taskActions: Record<
     TaskActionKey,
@@ -747,6 +789,12 @@ function App() {
       ]
     : [];
 
+  const selectPage = (next: Page) =>
+    guarded(() => {
+      setPage(next);
+      if (next !== "tasks") loadTask(null);
+    });
+
   return (
     <div className="app-shell">
       <TitleBar />
@@ -765,27 +813,15 @@ function App() {
           </div>
           <div className="nav-caption">工作空间</div>
           <nav>
-            {(["tasks", "files", "settings"] as Page[]).map((p) => (
+            {(["tasks", "files"] as const).map((p) => (
               <button
                 key={p}
                 className={page === p ? "nav-item selected" : "nav-item"}
-                onClick={() =>
-                  guarded(() => {
-                    setPage(p);
-                    if (p !== "tasks") loadTask(null);
-                  })
-                }
+                onClick={() => selectPage(p)}
               >
                 <Icon name={p} />
-                <span>
-                  {
-                    { tasks: "任务", files: "导入文件", settings: "应用设置" }[
-                      p
-                    ]
-                  }
-                </span>
+                <span>{{ tasks: "任务", files: "导入文件" }[p]}</span>
                 {p === "tasks" && <b>{data.config.tasks.length}</b>}
-                {p === "settings" && updateInfo && <b>新版</b>}
               </button>
             ))}
           </nav>
@@ -794,7 +830,14 @@ function App() {
               <span className="live-dot" />
               <span className="muted">{totalActive} 个运行实例</span>
             </div>
-            <small>Script Hub{appVersion ? ` · v${appVersion}` : ""}</small>
+            <button
+              className={page === "settings" ? "nav-item selected" : "nav-item"}
+              onClick={() => selectPage("settings")}
+            >
+              <Icon name="settings" />
+              <span>设置</span>
+              {updateInfo && <b>新版</b>}
+            </button>
           </div>
         </aside>
         <main
@@ -826,7 +869,7 @@ function App() {
                 {
                   {
                     tasks: "保存命令、管理运行，专注正在做的事。",
-                    files: "导入文件拥有独立副本，可供多个任务引用。",
+                    files: "直接管理 files 目录中的文件，支持导入或手动放入。",
                     settings: "配置保存在用户主目录，随时可以直接编辑。",
                   }[page]
                 }
@@ -1033,8 +1076,8 @@ function App() {
                   <MetricCard
                     icon="files"
                     label="导入文件"
-                    value={data.config.files.length}
-                    detail="个本机副本"
+                    value={data.files.length}
+                    detail="个可用文件"
                   />
                 </div>
                 <div className="workspace">
@@ -1167,13 +1210,20 @@ function App() {
                                     {task.command.mode === "direct"
                                       ? task.command.text
                                       : task.command.parts
-                                          .map((p) =>
-                                            p.kind === "file"
-                                              ? data.config.files.find(
-                                                  (f) => f.id === p.file_id,
-                                                )?.name
-                                              : p.value,
-                                          )
+                                          .map((p) => {
+                                            if (p.kind !== "file")
+                                              return p.value;
+                                            const found = findImportedFile(
+                                              data.root,
+                                              data.files,
+                                              p.file_id,
+                                            );
+                                            return found
+                                              ? found.name
+                                              : p.file_id
+                                                ? `${p.file_id}（缺失）`
+                                                : "未选择文件";
+                                          })
                                           .join(" ")}
                                   </code>
                                 </div>
@@ -1281,22 +1331,45 @@ function App() {
               <Card className="files-panel">
                 <div className="section-title">
                   <h2>
-                    导入文件{" "}
-                    <span className="muted">{data.config.files.length}</span>
+                    导入文件 <span className="muted">{data.files.length}</span>
                   </h2>
-                  <span className="muted">独立身份 · 同名文件互不覆盖</span>
+                  <div className="button-row">
+                    <Button
+                      icon="refresh"
+                      loading={busyAction === "refreshFiles"}
+                      disabled={busy || !desktop}
+                      onClick={() =>
+                        void work(async () => {
+                          await refresh();
+                          message.success("已刷新文件列表。");
+                        }, "refreshFiles")
+                      }
+                    >
+                      刷新
+                    </Button>
+                    <Button
+                      icon="files"
+                      disabled={!desktop}
+                      onClick={() => openDirectory("files")}
+                    >
+                      打开文件夹
+                    </Button>
+                  </div>
                 </div>
                 <p className="helper">
-                  仅复制选择的普通文件。依赖与运行环境由你准备，可将任务工作目录指向现有项目。
+                  仅读取 files
+                  目录第一层中的普通文件（以文件名作为唯一标识）；也可以直接将文件复制或移动到该文件夹后点击刷新。
                 </p>
-                {data.config.files.length ? (
+                {data.files.length ? (
                   <div className="file-list">
-                    {data.config.files.map((file) => {
+                    {data.files.map((file) => {
                       const refs = data.config.tasks.filter(
                         (t) =>
                           t.command.mode === "composed" &&
                           t.command.parts.some(
-                            (p) => p.kind === "file" && p.file_id === file.id,
+                            (p) =>
+                              p.kind === "file" &&
+                              sameFileId(data.root, p.file_id, file.id),
                           ),
                       );
                       return (
@@ -1306,7 +1379,6 @@ function App() {
                           </div>
                           <div className="file-info">
                             <strong>{file.name}</strong>
-                            <code>{file.id}</code>
                             <span>
                               {refs.length
                                 ? `引用任务：${refs.map((t) => t.name).join("、")}`
@@ -1314,31 +1386,16 @@ function App() {
                             </span>
                           </div>
                           <div className="button-row">
-                            <Button onClick={() => openDirectory(file.id)}>
-                              所在目录
-                            </Button>
-                            <Button
-                              disabled={busy}
-                              onClick={() =>
-                                setConfirm({
-                                  title: "替换导入文件？",
-                                  body: `「${file.name}」的内容将被替换，保留原有存储路径和任务引用。`,
-                                  label: "选择替换文件",
-                                  action: () =>
-                                    void work(() => importFile(file.id)),
-                                })
-                              }
-                            >
-                              替换
-                            </Button>
                             <Button
                               icon="trash"
                               aria-label={`删除文件 ${file.name}`}
-                              disabled={busy || refs.length > 0}
+                              disabled={
+                                busy || !!data.configError || refs.length > 0
+                              }
                               onClick={() =>
                                 setConfirm({
                                   title: "删除导入文件？",
-                                  body: `将删除软件管理的「${file.name}」副本。`,
+                                  body: `将从 files 目录删除「${file.name}」。`,
                                   label: "删除文件",
                                   action: () =>
                                     void work(async () => {
@@ -1362,16 +1419,26 @@ function App() {
                     <h2>把文件放进工作空间</h2>
                     <p>
                       Python、JavaScript
-                      或其他普通文件，都可以导入并供任务引用。
+                      或其他普通文件，可通过界面导入，或直接复制/移动到 files
+                      文件夹中。
                     </p>
-                    <Button
-                      icon="plus"
-                      variant="primary"
-                      disabled={busy || !desktop}
-                      onClick={() => void work(() => importFile())}
-                    >
-                      选择文件导入
-                    </Button>
+                    <div className="button-row">
+                      <Button
+                        icon="plus"
+                        variant="primary"
+                        disabled={busy || !desktop || !!data.configError}
+                        onClick={() => void work(() => importFile())}
+                      >
+                        选择文件导入
+                      </Button>
+                      <Button
+                        icon="files"
+                        disabled={!desktop}
+                        onClick={() => openDirectory("files")}
+                      >
+                        打开文件夹
+                      </Button>
+                    </div>
                   </div>
                 )}
               </Card>
@@ -1458,7 +1525,7 @@ function App() {
                     <Button
                       icon="files"
                       disabled={!desktop}
-                      onClick={() => openDirectory()}
+                      onClick={() => openDirectory("root")}
                     >
                       打开配置目录
                     </Button>
@@ -1708,7 +1775,7 @@ function App() {
                               e.target.value === "file"
                                 ? {
                                     kind: "file",
-                                    file_id: data.config.files[0]?.id ?? "",
+                                    file_id: data.files[0]?.id ?? "",
                                   }
                                 : { kind: "text", value: "" },
                             )
@@ -1719,24 +1786,38 @@ function App() {
                         </select>
                       )}
                       {part.kind === "file" ? (
-                        <select
-                          className="part-value"
-                          aria-label={`第 ${index + 1} 项文件`}
-                          value={part.file_id}
-                          onChange={(e) =>
-                            updatePart(index, {
-                              kind: "file",
-                              file_id: e.target.value,
-                            })
-                          }
-                        >
-                          <option value="">选择导入文件</option>
-                          {data.config.files.map((f) => (
-                            <option key={f.id} value={f.id}>
-                              {f.name} · {f.id.slice(0, 6)}
-                            </option>
-                          ))}
-                        </select>
+                        (() => {
+                          const matchedFile = findImportedFile(
+                            data.root,
+                            data.files,
+                            part.file_id,
+                          );
+                          return (
+                            <select
+                              className="part-value"
+                              aria-label={`第 ${index + 1} 项文件`}
+                              value={matchedFile?.id ?? part.file_id}
+                              onChange={(e) =>
+                                updatePart(index, {
+                                  kind: "file",
+                                  file_id: e.target.value,
+                                })
+                              }
+                            >
+                              <option value="">选择导入文件</option>
+                              {part.file_id && !matchedFile && (
+                                <option value={part.file_id}>
+                                  {part.file_id}（文件缺失）
+                                </option>
+                              )}
+                              {data.files.map((f) => (
+                                <option key={f.id} value={f.id}>
+                                  {f.name}
+                                </option>
+                              ))}
+                            </select>
+                          );
+                        })()
                       ) : (
                         <input
                           className="part-value code-input"
@@ -1820,6 +1901,12 @@ function App() {
                   >
                     添加组成项
                   </Button>
+                  {missingFiles.length > 0 && (
+                    <p className="inline-error">
+                      引用的文件不存在：{missingFiles.join("、")}。请放入 files
+                      目录或重新选择。
+                    </p>
+                  )}
                 </div>
               )}
               <label className="field">

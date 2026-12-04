@@ -48,12 +48,11 @@ pub struct Task {
     pub auto_start: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportedFile {
     pub id: String,
     pub name: String,
-    pub stored_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,7 +61,6 @@ pub struct Config {
     pub version: u32,
     pub settings: Settings,
     pub tasks: Vec<Task>,
-    pub files: Vec<ImportedFile>,
 }
 
 impl Default for Config {
@@ -71,9 +69,80 @@ impl Default for Config {
             version: VERSION,
             settings: Settings::default(),
             tasks: vec![],
-            files: vec![],
         }
     }
+}
+
+pub fn valid_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(['/', '\\', '\0'])
+        && Path::new(name).components().count() == 1
+        && matches!(
+            Path::new(name).components().next(),
+            Some(Component::Normal(_))
+        )
+}
+
+pub fn ignored_file_name(name: &str) -> bool {
+    (name.starts_with(".script-hub-") && name.ends_with(".tmp"))
+        || name.eq_ignore_ascii_case(".DS_Store")
+        || name.eq_ignore_ascii_case("Thumbs.db")
+        || name.eq_ignore_ascii_case("ehthumbs.db")
+        || name.eq_ignore_ascii_case("desktop.ini")
+}
+
+pub fn same_file_id(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        a.to_lowercase() == b.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+/// Scans the flat `files/` directory for regular user files, excluding subdirectories and metadata junk.
+pub fn list_files(root: &Path) -> Result<Vec<ImportedFile>, String> {
+    let dir = root.join("files");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if !entry.path().is_file() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !valid_file_name(&name) || ignored_file_name(&name) {
+            continue;
+        }
+        files.push(ImportedFile {
+            id: name.clone(),
+            name,
+        });
+    }
+    files.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(files)
+}
+
+pub fn resolve_file_path(root: &Path, file_id: &str) -> std::path::PathBuf {
+    if let Ok(files) = list_files(root)
+        && let Some(found) = files.into_iter().find(|f| same_file_id(&f.id, file_id))
+    {
+        return root.join("files").join(found.id);
+    }
+    root.join("files").join(file_id)
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -143,7 +212,7 @@ pub struct Preview {
     pub variable_names: Vec<String>,
 }
 
-pub fn render(task: &Task, config: &Config, root: &Path, strict: bool) -> Result<Preview, String> {
+pub fn render(task: &Task, root: &Path, strict: bool) -> Result<Preview, String> {
     let mut names = HashSet::new();
     let mut sub = |s: &str| substitute(s, &task.variables, &mut names, strict);
     let command = match &task.command {
@@ -153,14 +222,15 @@ pub fn render(task: &Task, config: &Config, root: &Path, strict: bool) -> Result
             .map(|part| match part {
                 Part::Program { value } | Part::Text { value } => sub(value),
                 Part::File { file_id } => {
-                    let file = config
-                        .files
-                        .iter()
-                        .find(|f| &f.id == file_id)
-                        .ok_or_else(|| format!("导入文件不存在：{file_id}"))?;
-                    let path = root.join("files").join(&file.id).join(&file.stored_name);
+                    if file_id.is_empty() {
+                        return Err("请选择导入文件".into());
+                    }
+                    if !valid_file_name(file_id) {
+                        return Err(format!("导入文件名称无效：{file_id}"));
+                    }
+                    let path = resolve_file_path(root, file_id);
                     if strict && !path.is_file() {
-                        return Err(format!("导入文件已丢失：{}", file.name));
+                        return Err(format!("导入文件不存在或已丢失：{file_id}"));
                     }
                     quote_file(&path.to_string_lossy())
                 }
@@ -208,22 +278,6 @@ impl Config {
             ));
         }
         let mut ids = HashSet::new();
-        for file in &self.files {
-            let valid_name = |s: &str| {
-                !s.is_empty()
-                    && !s.contains(['/', '\\', '\0'])
-                    && Path::new(s).components().count() == 1
-                    && matches!(Path::new(s).components().next(), Some(Component::Normal(_)))
-            };
-            if !valid_id(&file.id)
-                || !ids.insert(&file.id)
-                || !valid_name(&file.stored_name)
-                || !valid_name(&file.name)
-            {
-                return Err(format!("导入文件身份、名称或存储路径无效：{}", file.name));
-            }
-        }
-        ids.clear();
         for task in &self.tasks {
             if !valid_id(&task.id) || !ids.insert(&task.id) || task.name.trim().is_empty() {
                 return Err("任务名称必填，任务 ID 必须有效且唯一".into());
@@ -255,7 +309,7 @@ impl Config {
             if task.variables.keys().any(|key| !variable_name(key)) {
                 return Err("输入变量名称无效".into());
             }
-            let p = render(task, self, root, false)?;
+            let p = render(task, root, false)?;
             if p.command.contains('\0')
                 || p.working_directory.contains('\0')
                 || p.environment.values().any(|v| v.contains('\0'))
@@ -304,5 +358,77 @@ mod tests {
             HashSet::from(["name".to_string(), "empty".to_string()])
         );
         assert!(substitute("${Name}", &vars, &mut names, true).is_err());
+    }
+
+    #[test]
+    fn list_files_reads_flat_directory_and_render_allows_missing_file_unless_strict() {
+        let root = std::env::temp_dir().join(format!("script-hub-model-{}", uuid::Uuid::new_v4()));
+        let files_dir = root.join("files");
+        std::fs::create_dir_all(files_dir.join("nested")).unwrap();
+        std::fs::write(files_dir.join("nested/ignored.py"), "x").unwrap();
+        std::fs::write(files_dir.join(".DS_Store"), "junk").unwrap();
+        std::fs::write(files_dir.join("Thumbs.db"), "junk").unwrap();
+        std::fs::write(files_dir.join(".script-hub-123.tmp"), "tmp").unwrap();
+        std::fs::write(files_dir.join("b.py"), "print('b')").unwrap();
+        std::fs::write(files_dir.join("A.py"), "print('a')").unwrap();
+
+        let files = list_files(&root).unwrap();
+        assert_eq!(
+            files,
+            vec![
+                ImportedFile {
+                    id: "A.py".into(),
+                    name: "A.py".into(),
+                },
+                ImportedFile {
+                    id: "b.py".into(),
+                    name: "b.py".into(),
+                },
+            ]
+        );
+
+        let task = Task {
+            id: "t1".into(),
+            name: "测试".into(),
+            command: Command::Composed {
+                parts: vec![
+                    Part::Program {
+                        value: "python".into(),
+                    },
+                    Part::File {
+                        file_id: "missing.py".into(),
+                    },
+                ],
+            },
+            working_directory: root.to_string_lossy().into(),
+            environment: BTreeMap::new(),
+            variables: BTreeMap::new(),
+            auto_start: false,
+        };
+        let mut config = Config::default();
+        config.tasks.push(task.clone());
+        assert!(config.validate(&root).is_ok());
+        assert!(render(&task, &root, false).is_ok());
+        assert!(
+            render(&task, &root, true)
+                .unwrap_err()
+                .contains("missing.py")
+        );
+
+        let invalid = Task {
+            command: Command::Composed {
+                parts: vec![
+                    Part::Program {
+                        value: "python".into(),
+                    },
+                    Part::File {
+                        file_id: "../escape.py".into(),
+                    },
+                ],
+            },
+            ..task
+        };
+        assert!(render(&invalid, &root, false).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

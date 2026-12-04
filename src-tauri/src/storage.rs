@@ -25,7 +25,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn atomic_copy(source: &Path, dest: &Path) -> Result<(), String> {
-    let temp = dest.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let temp = dest.with_file_name(format!(".script-hub-{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
         let mut input = fs::File::open(source).map_err(|e| e.to_string())?;
         let mut output = fs::OpenOptions::new()

@@ -8,6 +8,9 @@ import {
   parseOutput,
   defaultWorkspacePath,
   sameWorkspacePath,
+  sameFileId,
+  findImportedFile,
+  missingTaskFiles,
   classifyTaskWorkspaceDeletion,
   formatBytes,
   updateProgressPercent,
@@ -205,4 +208,38 @@ test("update progress formatting handles download percentages and lifecycle stag
     updateStageText({ stage: "stopping", downloaded: 100, total: 100 }),
     /停止运行中的任务/,
   );
+});
+
+test("flat file id matching and missing task file detection respect platform casing", () => {
+  const winRoot = "C:\\Users\\alice\\.script-hub";
+  const posixRoot = "/home/alice/.script-hub";
+  const files = [
+    { id: "Run.py", name: "Run.py" },
+    { id: "helper.js", name: "helper.js" },
+  ];
+
+  assert.equal(sameFileId(winRoot, "run.py", "Run.py"), true);
+  assert.equal(sameFileId(posixRoot, "run.py", "Run.py"), false);
+  assert.equal(findImportedFile(winRoot, files, "run.py")?.id, "Run.py");
+  assert.equal(findImportedFile(posixRoot, files, "run.py"), undefined);
+
+  const composedTask: Task = {
+    ...task,
+    command: {
+      mode: "composed",
+      parts: [
+        { kind: "program", value: "python" },
+        { kind: "file", file_id: "run.py" },
+        { kind: "file", file_id: "missing.py" },
+        { kind: "file", file_id: "missing.py" },
+      ],
+    },
+  };
+  assert.deepEqual(missingTaskFiles(winRoot, composedTask, files), [
+    "missing.py",
+  ]);
+  assert.deepEqual(missingTaskFiles(posixRoot, composedTask, files), [
+    "run.py",
+    "missing.py",
+  ]);
 });

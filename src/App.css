@@ -335,18 +335,20 @@ nav {
 }
 .sidebar-bottom {
   margin-top: auto;
-  padding: 18px 10px 0;
+  padding: 18px 0 0;
+  display: flex;
+  flex-direction: column;
 }
 .sidebar-bottom p {
   font-size: 12px;
   color: var(--color-muted);
   margin: 13px 0;
 }
-.sidebar-bottom > small {
-  display: block;
-  margin-top: 20px;
-  color: var(--color-muted);
-  font-size: 12px;
+.sidebar-bottom > .local-state {
+  padding: 0 10px;
+}
+.sidebar-bottom > .nav-item {
+  margin-top: 12px;
 }
 .local-state {
   display: flex;
@@ -596,14 +598,14 @@ nav {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  min-width: 22px;
-  height: 22px;
+  min-width: calc(1rem + 6px);
+  height: calc(1rem + 6px);
   padding: 0 5px;
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1;
   color: var(--color-blue-deep);
   border: 1px solid var(--color-blue-border);
-  border-radius: 4px;
+  border-radius: var(--radius-md, 5px);
 }
 .task-row-main > code {
   display: block;
@@ -1108,6 +1110,9 @@ nav {
 }
 .files-panel {
   padding: 16px;
+}
+.files-panel .section-title {
+  flex-wrap: wrap;
 }
 .file-list {
   margin-top: 14px;
@@ -1780,7 +1785,7 @@ nav {
   .settings-grid {
     grid-template-columns: 1fr;
   }
-  .sidebar-bottom {
+  .sidebar-bottom > .local-state {
     padding-left: 3px;
     padding-right: 3px;
   }
@@ -1903,7 +1908,7 @@ nav {
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 3px;
   }
   .brand {
     margin: 0;
@@ -1911,12 +1916,20 @@ nav {
   }
   .brand small,
   .nav-caption,
-  .sidebar-bottom {
+  .local-state {
     display: none;
   }
   nav {
+    margin-left: auto;
     flex-direction: row;
     gap: 3px;
+  }
+  .sidebar-bottom {
+    margin-top: 0;
+    padding: 0;
+  }
+  .sidebar-bottom > .nav-item {
+    margin-top: 0;
   }
   .nav-item {
     padding: 8px;

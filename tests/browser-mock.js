@@ -6,7 +6,6 @@
   let config = {
     version: 1,
     settings: { launchAtLogin: false },
-    files: [],
     tasks: [
       {
         id: "example-task",
@@ -23,6 +22,7 @@
       },
     ],
   };
+  let files = [];
   const runs = [];
   const output = new Map();
   window.__hubTest = { calls: [], conflict: false };
@@ -50,11 +50,50 @@
         case "snapshot":
           return structuredClone({
             config,
+            files,
             runs,
             root: "C:\\Users\\test\\.script-hub",
             configError: null,
             runtimeError: null,
           });
+        case "import_file": {
+          const name =
+            String(args.source ?? "")
+              .split(/[\\/]/)
+              .pop() || "";
+          const exists = files.some(
+            (f) => f.id.toLowerCase() === name.toLowerCase(),
+          );
+          if (exists && !args.overwrite) {
+            throw new Error(`FILE_EXISTS：${name}`);
+          }
+          if (!exists) {
+            files.push({ id: name, name });
+          }
+          return;
+        }
+        case "delete_file": {
+          const referenced = config.tasks.some(
+            (t) =>
+              t.command.mode === "composed" &&
+              t.command.parts.some(
+                (p) =>
+                  p.kind === "file" &&
+                  p.file_id.toLowerCase() === String(args.fileId).toLowerCase(),
+              ),
+          );
+          if (referenced) {
+            throw new Error(
+              "请先解除所有任务对该文件的引用，并停止引用它的运行实例",
+            );
+          }
+          files = files.filter(
+            (f) => f.id.toLowerCase() !== String(args.fileId).toLowerCase(),
+          );
+          return;
+        }
+        case "open_directory":
+          return;
         case "save_config":
           if (window.__hubTest.conflict && !args.overwrite)
             throw new Error("CONFIG_CONFLICT：外部修改");

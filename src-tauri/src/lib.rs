@@ -25,7 +25,7 @@ static EXIT_ALLOWED: AtomicBool = AtomicBool::new(false);
 static EXIT_PENDING: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
-fn snapshot(state: tauri::State<Shared>) -> Snapshot {
+fn snapshot(state: tauri::State<Shared>) -> Result<Snapshot> {
     state.0.lock().unwrap().snapshot()
 }
 
@@ -105,7 +105,7 @@ fn recover_config(app: tauri::AppHandle, state: tauri::State<Shared>, backup: bo
 #[tauri::command]
 fn preview_command(state: tauri::State<Shared>, task: Task) -> Result<Preview> {
     let hub = state.0.lock().unwrap();
-    model::render(&task, &hub.config, &hub.store.root, false)
+    model::render(&task, &hub.store.root, false)
 }
 
 #[tauri::command]
@@ -145,7 +145,7 @@ async fn choose_path(app: tauri::AppHandle, directory: bool) -> Result<Option<St
 async fn import_file(
     state: tauri::State<'_, Shared>,
     source: String,
-    replace: Option<String>,
+    overwrite: Option<bool>,
 ) -> Result<()> {
     let shared = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -153,7 +153,7 @@ async fn import_file(
             .0
             .lock()
             .unwrap()
-            .import(PathBuf::from(source), replace)
+            .import(PathBuf::from(source), overwrite.unwrap_or(false))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -168,20 +168,18 @@ fn delete_file(state: tauri::State<Shared>, file_id: String) -> Result<()> {
 fn open_directory(
     app: tauri::AppHandle,
     state: tauri::State<Shared>,
-    file_id: Option<String>,
+    target: Option<String>,
 ) -> Result<()> {
-    let hub = state.0.lock().unwrap();
-    let path = if let Some(file_id) = file_id {
-        let f = hub
-            .config
-            .files
-            .iter()
-            .find(|f| f.id == file_id)
-            .ok_or("文件不存在")?;
-        hub.store.root.join("files").join(&f.id)
-    } else {
-        hub.store.root.clone()
+    let path = {
+        let hub = state.0.lock().unwrap();
+        match target.as_deref() {
+            Some("files") => hub.store.root.join("files"),
+            _ => hub.store.root.clone(),
+        }
     };
+    if target.as_deref() == Some("files") {
+        std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    }
     app.opener()
         .open_path(path.to_string_lossy(), None::<&str>)
         .map_err(|e| e.to_string())

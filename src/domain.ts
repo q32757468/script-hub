@@ -13,12 +13,11 @@ export type Task = {
   variables: Record<string, Variable>;
   autoStart: boolean;
 };
-export type ImportedFile = { id: string; name: string; storedName: string };
+export type ImportedFile = { id: string; name: string };
 export type Config = {
   version: number;
   settings: { launchAtLogin: boolean };
   tasks: Task[];
-  files: ImportedFile[];
 };
 export type Preview = {
   command: string;
@@ -42,6 +41,7 @@ export type Run = {
 };
 export type Snapshot = {
   config: Config;
+  files: ImportedFile[];
   configError: string | null;
   runtimeError: string | null;
   appError: string | null;
@@ -161,6 +161,42 @@ export function updateStageText(progress: UpdateProgress | null): string {
   }
 }
 
+export function isWindowsRoot(root: string): boolean {
+  return root.includes("\\") || /^[A-Za-z]:/.test(root);
+}
+
+export function sameFileId(root: string, a: string, b: string): boolean {
+  return isWindowsRoot(root) ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+export function findImportedFile(
+  root: string,
+  files: ImportedFile[],
+  fileId: string,
+): ImportedFile | undefined {
+  if (!fileId) return undefined;
+  return files.find((f) => sameFileId(root, f.id, fileId));
+}
+
+export function missingTaskFiles(
+  root: string,
+  task: Task,
+  files: ImportedFile[],
+): string[] {
+  if (task.command.mode !== "composed") return [];
+  const seen = new Set<string>();
+  const missing: string[] = [];
+  for (const part of task.command.parts) {
+    if (part.kind !== "file" || !part.file_id) continue;
+    if (findImportedFile(root, files, part.file_id)) continue;
+    const key = isWindowsRoot(root) ? part.file_id.toLowerCase() : part.file_id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    missing.push(part.file_id);
+  }
+  return missing;
+}
+
 export function defaultWorkspacePath(root: string, taskId: string): string {
   const separator = root.includes("\\") ? "\\" : "/";
   const trimmed = root.replace(/[\\/]+$/, "");
@@ -168,7 +204,7 @@ export function defaultWorkspacePath(root: string, taskId: string): string {
 }
 
 export function sameWorkspacePath(root: string, a: string, b: string): boolean {
-  const windows = root.includes("\\") || /^[A-Za-z]:/.test(root);
+  const windows = isWindowsRoot(root);
   const normalize = (value: string) => {
     const unified = value.trim().replace(/[\\/]+/g, "/");
     const trimmed =
