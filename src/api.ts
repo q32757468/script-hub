@@ -38,7 +38,7 @@ export async function windowIsMaximized(): Promise<boolean> {
 export const emptySnapshot: Snapshot = {
   config: {
     version: 1,
-    settings: { launchAtLogin: false },
+    settings: { launchAtLogin: false, lightweightMode: true },
     tasks: [],
   },
   files: [],

@@ -4,10 +4,26 @@ use std::path::{Component, Path};
 
 pub const VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default)]
     pub launch_at_login: bool,
+    #[serde(default = "default_true")]
+    pub lightweight_mode: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            launch_at_login: false,
+            lightweight_mode: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -430,5 +446,24 @@ mod tests {
         };
         assert!(render(&invalid, &root, false).is_err());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn settings_default_enables_lightweight_mode_and_parses_legacy_config() {
+        let default_cfg = Config::default();
+        assert!(!default_cfg.settings.launch_at_login);
+        assert!(default_cfg.settings.lightweight_mode);
+
+        let legacy: Config =
+            serde_json::from_str(r#"{"version":1,"settings":{"launchAtLogin":true},"tasks":[]}"#)
+                .unwrap();
+        assert!(legacy.settings.launch_at_login);
+        assert!(legacy.settings.lightweight_mode);
+
+        let disabled: Config = serde_json::from_str(
+            r#"{"version":1,"settings":{"launchAtLogin":false,"lightweightMode":false},"tasks":[]}"#,
+        )
+        .unwrap();
+        assert!(!disabled.settings.lightweight_mode);
     }
 }

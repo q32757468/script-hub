@@ -1,4 +1,5 @@
 mod hub;
+mod lightweight;
 mod model;
 mod process;
 mod storage;
@@ -81,6 +82,7 @@ fn save_config(
         return Err(error);
     }
     hub.app_error = None;
+    lightweight::sync_enabled(&app, hub.config.settings.lightweight_mode);
     Ok(())
 }
 
@@ -90,6 +92,7 @@ fn reload_config(app: tauri::AppHandle, state: tauri::State<Shared>) -> Result<(
     hub.reload()?;
     apply_autostart(&app, hub.config.settings.launch_at_login)?;
     hub.app_error = None;
+    lightweight::sync_enabled(&app, hub.config.settings.lightweight_mode);
     Ok(())
 }
 
@@ -99,6 +102,7 @@ fn recover_config(app: tauri::AppHandle, state: tauri::State<Shared>, backup: bo
     hub.recover(backup)?;
     apply_autostart(&app, hub.config.settings.launch_at_login)?;
     hub.app_error = None;
+    lightweight::sync_enabled(&app, hub.config.settings.lightweight_mode);
     Ok(())
 }
 
@@ -212,11 +216,7 @@ async fn cleanup_run(
 }
 
 fn show(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    lightweight::show_main(app);
 }
 
 fn request_exit(app: tauri::AppHandle) {
@@ -230,7 +230,14 @@ fn request_exit(app: tauri::AppHandle) {
             app.exit(0);
         }
         Err(e) => {
-            shared.0.lock().unwrap().shutting_down = false;
+            let recreated = app.get_webview_window(lightweight::MAIN_LABEL).is_none();
+            {
+                let mut hub = shared.0.lock().unwrap();
+                hub.shutting_down = false;
+                if recreated {
+                    hub.app_error = Some(e.clone());
+                }
+            }
             show(&app);
             let _ = app.emit("hub-error", e);
             EXIT_PENDING.store(false, Ordering::SeqCst);
@@ -277,8 +284,17 @@ pub fn run() {
     configure_tauri_config(context.config_mut(), tauri::is_dev());
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show(app)
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || show(&app));
         }))
+        .on_page_load(|webview, payload| {
+            if webview.label() == lightweight::MAIN_LABEL
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+                && payload.url().scheme() != "about"
+            {
+                lightweight::on_main_page_loaded(webview);
+            }
+        })
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .args(["--autostart"])
@@ -297,7 +313,7 @@ pub fn run() {
             let shared = Shared(Arc::new(Mutex::new(
                 Hub::open(root).map_err(std::io::Error::other)?,
             )));
-            let (auto_ids, launch_at_login, valid) = {
+            let (auto_ids, launch_at_login, lightweight_mode, valid) = {
                 let hub = shared.0.lock().unwrap();
                 (
                     hub.config
@@ -307,9 +323,11 @@ pub fn run() {
                         .map(|t| t.id.clone())
                         .collect::<Vec<_>>(),
                     hub.config.settings.launch_at_login,
+                    hub.config.settings.lightweight_mode,
                     hub.config_error.is_none(),
                 )
             };
+            lightweight::sync_enabled(app.handle(), lightweight_mode);
             app.manage(shared.clone());
             use tauri::{
                 menu::{Menu, MenuItem},
@@ -347,6 +365,8 @@ pub fn run() {
             }
             if relaunch_show || !std::env::args().any(|a| a == "--autostart") {
                 show(app.handle());
+            } else {
+                lightweight::on_hidden_startup(app.handle());
             }
             if valid {
                 for id in auto_ids {
@@ -359,9 +379,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if window.label() == lightweight::MAIN_LABEL
+                && let tauri::WindowEvent::CloseRequested { api, .. } = event
+            {
                 api.prevent_close();
-                let _ = window.hide();
+                lightweight::hide_main(window);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -390,11 +412,18 @@ pub fn run() {
         .build(context)
         .expect("无法初始化 Script Hub")
         .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = event
-                && !EXIT_ALLOWED.load(Ordering::SeqCst)
-            {
-                api.prevent_exit();
-                request_exit(app.clone());
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                match lightweight::classify_exit_request(code, EXIT_ALLOWED.load(Ordering::SeqCst))
+                {
+                    lightweight::ExitRequestAction::StayInTray => {
+                        api.prevent_exit();
+                    }
+                    lightweight::ExitRequestAction::AllowExit => {}
+                    lightweight::ExitRequestAction::RequestShutdown => {
+                        api.prevent_exit();
+                        request_exit(app.clone());
+                    }
+                }
             }
         });
 }

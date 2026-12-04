@@ -209,7 +209,9 @@ function App() {
     setUpdateStatus("checking");
     if (!silent) setUpdateError("");
     try {
-      const next = await call<UpdateInfo | null>("check_update");
+      const next = await call<UpdateInfo | null>("check_update", {
+        automatic: silent,
+      });
       setCheckedAt(Date.now());
       setUpdateError("");
       if (next) {
@@ -1466,7 +1468,10 @@ function App() {
                         void work(async () => {
                           await persist({
                             ...data.config,
-                            settings: { launchAtLogin },
+                            settings: {
+                              ...data.config.settings,
+                              launchAtLogin,
+                            },
                           });
                           message.success(
                             launchAtLogin
@@ -1490,6 +1495,39 @@ function App() {
                       className="switch"
                       checked
                       disabled
+                    />
+                  </label>
+                  <label className="setting-row">
+                    <div>
+                      <strong>轻量模式</strong>
+                      <p>
+                        关闭窗口 1
+                        分钟后自动回收界面资源，再次打开时重新加载；后台运行中的任务不受影响。
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      className="switch"
+                      checked={data.config.settings.lightweightMode}
+                      disabled={!desktop || !!data.configError}
+                      onChange={(event) => {
+                        const lightweightMode = event.currentTarget.checked;
+                        void work(async () => {
+                          await persist({
+                            ...data.config,
+                            settings: {
+                              ...data.config.settings,
+                              lightweightMode,
+                            },
+                          });
+                          message.success(
+                            lightweightMode
+                              ? "已开启轻量模式。"
+                              : "已关闭轻量模式。",
+                          );
+                        }, "lightweightMode");
+                      }}
                     />
                   </label>
                   <Button

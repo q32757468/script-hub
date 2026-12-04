@@ -18,7 +18,15 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 #[derive(Default)]
 pub struct UpdateState {
     pending: Mutex<Option<Update>>,
+    cached_info: Mutex<Option<UpdateInfo>>,
+    startup_checked: AtomicBool,
     busy: AtomicBool,
+}
+
+impl UpdateState {
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
 }
 
 struct BusyGuard<'a>(&'a AtomicBool);
@@ -105,7 +113,11 @@ fn emit_progress(app: &tauri::AppHandle, stage: &str, downloaded: u64, total: Op
 pub async fn check_update(
     app: tauri::AppHandle,
     update_state: tauri::State<'_, UpdateState>,
+    automatic: Option<bool>,
 ) -> Result<Option<UpdateInfo>, String> {
+    if automatic.unwrap_or(false) && update_state.startup_checked.load(Ordering::SeqCst) {
+        return Ok(update_state.cached_info.lock().unwrap().clone());
+    }
     if update_state.busy.load(Ordering::SeqCst) {
         return Err("正在下载或安装更新，请稍候".into());
     }
@@ -116,12 +128,16 @@ pub async fn check_update(
         .map_err(format_updater_error)?;
     let found = updater.check().await.map_err(format_updater_error)?;
     let mut pending = update_state.pending.lock().unwrap();
+    let mut cached = update_state.cached_info.lock().unwrap();
+    update_state.startup_checked.store(true, Ordering::SeqCst);
     if let Some(update) = found {
         let info = to_update_info(&update);
         *pending = Some(update);
+        *cached = Some(info.clone());
         Ok(Some(info))
     } else {
         *pending = None;
+        *cached = None;
         Ok(None)
     }
 }

@@ -16,7 +16,7 @@ export type Task = {
 export type ImportedFile = { id: string; name: string };
 export type Config = {
   version: number;
-  settings: { launchAtLogin: boolean };
+  settings: { launchAtLogin: boolean; lightweightMode: boolean };
   tasks: Task[];
 };
 export type Preview = {
