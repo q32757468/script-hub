@@ -34,7 +34,7 @@ typography:
     lineHeight: 1.6
   caption:
     fontFamily: "Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif"
-    fontSize: 13px
+    fontSize: 12px
     fontWeight: 400
     lineHeight: 1.5
   label:
@@ -104,7 +104,7 @@ Keep gradients soft and broad. Do not use blue, mint, or coral as large saturate
 
 ## Typography
 
-Use the system UI stack shown in the tokens, with Inter and native Chinese sans-serif fallbacks. Use readable desktop typography: a 28–31px greeting, 16px section headings, 14px body copy and controls, and at least 13px metadata. Never shrink text below 13px, including at responsive breakpoints. Use medium or semibold weights for hierarchy; reserve heavier weights for key values. Keep headings slightly tight, but do not apply display tracking to body copy.
+Use the system UI stack shown in the tokens, with Inter and native Chinese sans-serif fallbacks. Use readable desktop typography: a 28–31px greeting, 16px section headings, 14px body copy and controls, and at least 12px metadata. Never shrink text below 12px, including at responsive breakpoints. Use medium or semibold weights for hierarchy; reserve heavier weights for key values. Keep headings slightly tight, but do not apply display tracking to body copy.
 
 On narrow screens, scale the greeting down while keeping body and control labels comfortable to read. Do not shrink essential text just to preserve desktop density.
 

@@ -25,7 +25,7 @@ export function Badge({
   return (
     <span
       className={classes(
-        "inline-flex items-center gap-[5px] whitespace-nowrap rounded-md px-[7px] py-[3px] text-xs",
+        "inline-flex items-center gap-[5px] whitespace-nowrap rounded-md px-[7px] py-[3px] text-[12px] leading-[16px]",
         badgeVariants[status] ?? badgeVariants.idle,
         className,
       )}
