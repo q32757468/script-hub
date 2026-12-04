@@ -130,7 +130,7 @@
         case "reload_config":
           return;
         case "plugin:app|version":
-          return "0.1.2";
+          return "0.1.3";
         case "check_update":
           return window.__hubTest.update ?? null;
         case "install_update":
