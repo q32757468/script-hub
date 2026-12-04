@@ -28,22 +28,6 @@ fn snapshot(state: tauri::State<Shared>) -> Snapshot {
     state.0.lock().unwrap().snapshot()
 }
 
-fn data_dir_name(dev: bool) -> &'static str {
-    if dev {
-        ".script-hub-dev"
-    } else {
-        ".script-hub"
-    }
-}
-
-fn app_identifier(base: &str, dev: bool) -> String {
-    if dev {
-        format!("{base}.dev")
-    } else {
-        base.to_string()
-    }
-}
-
 fn app_label(base: &str, dev: bool) -> String {
     if dev {
         format!("{base} (Dev)")
@@ -56,7 +40,6 @@ fn configure_tauri_config(config: &mut tauri::Config, dev: bool) {
     if !dev {
         return;
     }
-    config.identifier = app_identifier(&config.identifier, true);
     for window in &mut config.app.windows {
         window.title = app_label(&window.title, true);
     }
@@ -308,7 +291,7 @@ pub fn run() {
             let dev = tauri::is_dev();
             let root = dirs::home_dir()
                 .ok_or("无法找到用户主目录")?
-                .join(data_dir_name(dev));
+                .join(".script-hub");
             let shared = Shared(Arc::new(Mutex::new(
                 Hub::open(root).map_err(std::io::Error::other)?,
             )));
@@ -417,17 +400,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dev_mode_isolates_runtime_identity_and_data_dir() {
-        assert_eq!(data_dir_name(false), ".script-hub");
-        assert_eq!(data_dir_name(true), ".script-hub-dev");
-        assert_eq!(
-            app_identifier("com.scripthub.app", false),
-            "com.scripthub.app"
-        );
-        assert_eq!(
-            app_identifier("com.scripthub.app", true),
-            "com.scripthub.app.dev"
-        );
+    fn dev_mode_labels_window_without_changing_identifier() {
         assert_eq!(app_label("Script Hub", false), "Script Hub");
         assert_eq!(app_label("Script Hub", true), "Script Hub (Dev)");
 
@@ -440,7 +413,7 @@ mod tests {
         let mut dev: tauri::Config =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         configure_tauri_config(&mut dev, true);
-        assert_eq!(dev.identifier, "com.scripthub.app.dev");
+        assert_eq!(dev.identifier, "com.scripthub.app");
         assert_eq!(dev.app.windows[0].title, "Script Hub (Dev)");
     }
 }
