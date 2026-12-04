@@ -97,7 +97,7 @@ function App() {
   const [filter, setFilter] = useState("all");
   const [follow, setFollow] = useState(true);
   const [clock, setClock] = useState(Date.now());
-  const [appVersion, setAppVersion] = useState(desktop ? "" : "0.1.5");
+  const [appVersion, setAppVersion] = useState(desktop ? "" : "0.1.6");
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState("");
@@ -276,7 +276,7 @@ function App() {
     startupUpdateCheckedRef.current = true;
     void getVersion()
       .then(setAppVersion)
-      .catch(() => setAppVersion("0.1.5"));
+      .catch(() => setAppVersion("0.1.6"));
     void checkForUpdates(true);
   }, [checkForUpdates]);
   useEffect(() => {

@@ -1,6 +1,6 @@
 [package]
 name = "script-hub"
-version = "0.1.5"
+version = "0.1.6"
 description = "Script Hub desktop application"
 authors = ["you"]
 edition = "2024"
