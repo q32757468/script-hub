@@ -91,4 +91,4 @@ git push origin v0.1.0
 - `src-tauri/src/updater.rs`：GitHub Release 更新检查、签名校验与停机后安装。
 - `src-tauri/src/lib.rs`：Tauri 命令、托盘、单实例和应用开机启动。
 
-当前应用标识为 `com.scripthub.app`；发布前请按实际归属修改。
+当前应用标识为 `com.scripthub.desktop`；发布前请按实际归属修改。

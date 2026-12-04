@@ -440,13 +440,13 @@ mod tests {
         let mut prod: tauri::Config =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         configure_tauri_config(&mut prod, false);
-        assert_eq!(prod.identifier, "com.scripthub.app");
+        assert_eq!(prod.identifier, "com.scripthub.desktop");
         assert_eq!(prod.app.windows[0].title, "Script Hub");
 
         let mut dev: tauri::Config =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         configure_tauri_config(&mut dev, true);
-        assert_eq!(dev.identifier, "com.scripthub.app");
+        assert_eq!(dev.identifier, "com.scripthub.desktop");
         assert_eq!(dev.app.windows[0].title, "Script Hub (Dev)");
     }
 }
