@@ -46,3 +46,10 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Local fast release-like build: avoids full LTO and enables parallel/incremental codegen.
+[profile.release-fast]
+inherits = "release"
+codegen-units = 16
+lto = false
+incremental = true

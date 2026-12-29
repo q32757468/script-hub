@@ -49,9 +49,13 @@ cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
 # 在目标系统构建桌面应用及安装包
 pnpm tauri build
+
+# 本地快速构建（跳过完整 LTO、启用并行与增量编译，产物位于 src-tauri/target/release-fast/）
+pnpm tauri build -- --profile release-fast
+pnpm tauri build --no-bundle -- --profile release-fast
 ```
 
-本地构建的安装包输出位于 `src-tauri/target/release/bundle/`。桌面交互的人工验收清单位于实现说明中。
+本地构建的安装包输出位于 `src-tauri/target/release/bundle/`（使用 `release-fast` 时位于 `src-tauri/target/release-fast/bundle/`）。桌面交互的人工验收清单位于实现说明中。
 
 ## 发布 Windows 安装包与自动更新
 
