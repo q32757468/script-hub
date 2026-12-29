@@ -8,6 +8,13 @@ use std::{
 use tauri::{Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewWindowBuilder};
 
 pub const MAIN_LABEL: &str = "main";
+pub struct WindowIcon(pub tauri::image::Image<'static>);
+
+pub fn apply_window_icon(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
+    if let Some(icon) = app.try_state::<WindowIcon>() {
+        let _ = window.set_icon(icon.0.clone());
+    }
+}
 const RECLAIM_DELAY: Duration = Duration::from_secs(60);
 const UPDATE_BUSY_DEFER: Duration = Duration::from_secs(30);
 #[cfg(any(windows, test))]
@@ -235,13 +242,12 @@ fn recreate_and_show_main(app: &tauri::AppHandle) {
         }
     };
     NEEDS_GEOMETRY_RESTORE.store(true, Ordering::SeqCst);
-    // On Windows, reveal waits for page load or looks up MAIN_LABEL on the main thread.
-    #[cfg_attr(windows, allow(unused_variables))]
     let Ok(window) = builder.build() else {
         NEEDS_GEOMETRY_RESTORE.store(false, Ordering::SeqCst);
         PENDING_REVEAL.store(false, Ordering::SeqCst);
         return;
     };
+    apply_window_icon(app, &window);
 
     #[cfg(not(windows))]
     if PENDING_REVEAL.swap(false, Ordering::SeqCst) {

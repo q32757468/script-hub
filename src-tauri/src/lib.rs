@@ -10,7 +10,8 @@ mod windows_process;
 use hub::{Hub, Shared, Snapshot};
 use model::{Config, Preview, Task};
 use std::{
-    path::PathBuf,
+    ffi::OsStr,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -24,28 +25,167 @@ use tauri_plugin_opener::OpenerExt;
 
 type Result<T> = std::result::Result<T, String>;
 const AUTOSTART_ARG: &str = "--autostart";
+const DEV_ISOLATED_ENV: &str = "SCRIPT_HUB_DEV_ISOLATED";
+const DEV_DATA_DIR_ENV: &str = "SCRIPT_HUB_DATA_DIR";
+const DEFAULT_DATA_DIR_NAME: &str = ".script-hub";
+const DEV_ISOLATED_DATA_DIR_NAME: &str = ".script-hub-dev";
 static EXIT_ALLOWED: AtomicBool = AtomicBool::new(false);
 static EXIT_PENDING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RuntimeProfile {
+    dev: bool,
+    isolated: bool,
+    custom_data_dir: Option<PathBuf>,
+}
+
+impl RuntimeProfile {
+    fn from_env(dev: bool) -> Self {
+        let isolated_flag = std::env::var(DEV_ISOLATED_ENV).ok();
+        let data_dir = std::env::var_os(DEV_DATA_DIR_ENV);
+        Self::resolve(dev, isolated_flag.as_deref(), data_dir.as_deref())
+    }
+
+    fn resolve(dev: bool, isolated_flag: Option<&str>, data_dir: Option<&OsStr>) -> Self {
+        if !dev {
+            return Self {
+                dev: false,
+                isolated: false,
+                custom_data_dir: None,
+            };
+        }
+        let custom_data_dir = parse_custom_data_dir(data_dir);
+        let flag_disabled = isolated_flag.is_some_and(|raw| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        });
+        Self {
+            dev: true,
+            isolated: !flag_disabled || custom_data_dir.is_some(),
+            custom_data_dir,
+        }
+    }
+
+    fn identifier(&self, base: &str) -> String {
+        if self.isolated {
+            format!("{base}.dev")
+        } else {
+            base.to_string()
+        }
+    }
+
+    fn label(&self, base: &str) -> String {
+        if !self.dev {
+            base.to_string()
+        } else if self.isolated {
+            format!("{base} (Dev Isolated)")
+        } else {
+            format!("{base} (Dev)")
+        }
+    }
+
+    fn data_root(&self, home: Option<&Path>, cwd: Option<&Path>) -> Result<PathBuf> {
+        if let Some(dir) = &self.custom_data_dir {
+            return Ok(if dir.is_absolute() {
+                dir.clone()
+            } else if let Some(cwd) = cwd {
+                cwd.join(dir)
+            } else {
+                dir.clone()
+            });
+        }
+        let home = home.ok_or("无法找到用户主目录")?;
+        let name = if self.isolated {
+            DEV_ISOLATED_DATA_DIR_NAME
+        } else {
+            DEFAULT_DATA_DIR_NAME
+        };
+        Ok(home.join(name))
+    }
+}
+
+fn parse_custom_data_dir(raw: Option<&OsStr>) -> Option<PathBuf> {
+    let raw = raw?;
+    if let Some(text) = raw.to_str() {
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+    } else {
+        Some(PathBuf::from(raw))
+    }
+}
 
 #[tauri::command]
 fn snapshot(state: tauri::State<Shared>) -> Result<Snapshot> {
     state.0.lock().unwrap().snapshot()
 }
 
-fn app_label(base: &str, dev: bool) -> String {
-    if dev {
-        format!("{base} (Dev)")
-    } else {
-        base.to_string()
+fn apply_dev_badge(icon: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
+    let width = icon.width();
+    let height = icon.height();
+    let expected_len = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    let mut rgba = icon.rgba().to_vec();
+    if width == 0 || height == 0 || rgba.len() != expected_len {
+        return tauri::image::Image::new_owned(rgba, width, height);
     }
+
+    let size = width.min(height) as f32;
+    let outer_r = (size * 0.20).max(2.0);
+    let ring = (size * 0.045).max(1.0);
+    let inner_r = (outer_r - ring).max(1.0);
+    let cx = width as f32 - outer_r;
+    let cy = height as f32 - outer_r;
+    let reach = outer_r + 1.0;
+    let x_start = (cx - reach).floor().max(0.0) as u32;
+    let x_end = (cx + reach).ceil().min(width as f32) as u32;
+    let y_start = (cy - reach).floor().max(0.0) as u32;
+    let y_end = (cy + reach).ceil().min(height as f32) as u32;
+
+    for y in y_start..y_end {
+        for x in x_start..x_end {
+            let dist = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let outer_cov = (outer_r + 0.5 - dist).clamp(0.0, 1.0);
+            if outer_cov <= 0.0 {
+                continue;
+            }
+            let inner_cov = (inner_r + 0.5 - dist).clamp(0.0, 1.0);
+            let idx = ((y * width + x) * 4) as usize;
+            let pixel = &mut rgba[idx..idx + 4];
+            blend_badge_pixel(pixel, [255, 255, 255], outer_cov);
+            blend_badge_pixel(pixel, [249, 115, 22], inner_cov);
+        }
+    }
+
+    tauri::image::Image::new_owned(rgba, width, height)
 }
 
-fn configure_tauri_config(config: &mut tauri::Config, dev: bool) {
-    if !dev {
+fn blend_badge_pixel(dst: &mut [u8], src: [u8; 3], coverage: f32) {
+    let sa = coverage.clamp(0.0, 1.0);
+    if sa <= 0.0 {
         return;
     }
+    let da = dst[3] as f32 / 255.0;
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 0.0 {
+        return;
+    }
+    for (channel, &sc) in dst[..3].iter_mut().zip(&src) {
+        let blended = (sc as f32 * sa + *channel as f32 * da * (1.0 - sa)) / out_a;
+        *channel = blended.round().clamp(0.0, 255.0) as u8;
+    }
+    dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+}
+
+fn configure_tauri_config(config: &mut tauri::Config, profile: &RuntimeProfile) {
+    if !profile.dev {
+        return;
+    }
+    config.identifier = profile.identifier(&config.identifier);
     for window in &mut config.app.windows {
-        window.title = app_label(&window.title, true);
+        window.title = profile.label(&window.title);
     }
 }
 
@@ -293,8 +433,9 @@ pub fn run() {
     if process::handle_console_helper() {
         return;
     }
+    let profile = RuntimeProfile::from_env(tauri::is_dev());
     let mut context = tauri::generate_context!();
-    configure_tauri_config(context.config_mut(), tauri::is_dev());
+    configure_tauri_config(context.config_mut(), &profile);
     let builder =
         tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if args.iter().skip(1).any(|arg| arg == AUTOSTART_ARG) {
@@ -322,11 +463,29 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updater::UpdateState::default())
-        .setup(|app| {
-            let dev = tauri::is_dev();
-            let root = dirs::home_dir()
-                .ok_or("无法找到用户主目录")?
-                .join(".script-hub");
+        .setup(move |app| {
+            let home = if profile.custom_data_dir.is_none() {
+                dirs::home_dir()
+            } else {
+                None
+            };
+            let cwd = if profile
+                .custom_data_dir
+                .as_ref()
+                .is_some_and(|dir| !dir.is_absolute())
+            {
+                std::env::current_dir().ok()
+            } else {
+                None
+            };
+            let root = profile.data_root(home.as_deref(), cwd.as_deref())?;
+            if profile.isolated {
+                eprintln!(
+                    "Script Hub Dev Isolated: identifier={}, data_dir={}",
+                    app.config().identifier,
+                    root.display()
+                );
+            }
             let relaunch_show = updater::consume_relaunch_marker(&root);
             let shared = Shared(Arc::new(Mutex::new(
                 Hub::open(root).map_err(std::io::Error::other)?,
@@ -351,12 +510,23 @@ pub fn run() {
                 menu::{Menu, MenuItem},
                 tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
             };
-            let label = app_label("Script Hub", dev);
+            let label = profile.label("Script Hub");
+            let base_icon = app.default_window_icon().ok_or("缺少托盘图标")?;
+            let runtime_icon = if profile.dev {
+                let badged = apply_dev_badge(base_icon);
+                app.manage(lightweight::WindowIcon(badged.clone()));
+                badged
+            } else {
+                base_icon.clone()
+            };
+            if let Some(window) = app.get_webview_window(lightweight::MAIN_LABEL) {
+                lightweight::apply_window_icon(app.handle(), &window);
+            }
             let open = MenuItem::with_id(app, "show", format!("打开 {label}"), true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "停止任务并退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
             TrayIconBuilder::new()
-                .icon(app.default_window_icon().ok_or("缺少托盘图标")?.clone())
+                .icon(runtime_icon)
                 .tooltip(&label)
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -451,20 +621,143 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dev_mode_labels_window_without_changing_identifier() {
-        assert_eq!(app_label("Script Hub", false), "Script Hub");
-        assert_eq!(app_label("Script Hub", true), "Script Hub (Dev)");
+    fn prod_mode_ignores_dev_isolation_env_vars() {
+        let profile =
+            RuntimeProfile::resolve(false, Some("1"), Some(OsStr::new("/tmp/custom-script-hub")));
+        assert!(!profile.dev);
+        assert!(!profile.isolated);
+        assert_eq!(
+            profile.identifier("com.scripthub.desktop"),
+            "com.scripthub.desktop"
+        );
+        assert_eq!(profile.label("Script Hub"), "Script Hub");
+        let home = Path::new("/home/user");
+        assert_eq!(
+            profile.data_root(Some(home), None).unwrap(),
+            home.join(".script-hub")
+        );
 
         let mut prod: tauri::Config =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        configure_tauri_config(&mut prod, false);
+        configure_tauri_config(&mut prod, &profile);
         assert_eq!(prod.identifier, "com.scripthub.desktop");
         assert_eq!(prod.app.windows[0].title, "Script Hub");
+    }
 
+    #[test]
+    fn dev_mode_isolates_by_default() {
+        let home = Path::new("/home/user");
+        for flag in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("1"),
+            Some("true"),
+            Some("maybe"),
+        ] {
+            let profile = RuntimeProfile::resolve(true, flag, Some(OsStr::new("   ")));
+            assert!(profile.dev);
+            assert!(profile.isolated);
+            assert_eq!(
+                profile.identifier("com.scripthub.desktop"),
+                "com.scripthub.desktop.dev"
+            );
+            assert_eq!(profile.label("Script Hub"), "Script Hub (Dev Isolated)");
+            assert_eq!(
+                profile.data_root(Some(home), None).unwrap(),
+                home.join(".script-hub-dev")
+            );
+        }
+
+        let profile = RuntimeProfile::resolve(true, None, None);
         let mut dev: tauri::Config =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        configure_tauri_config(&mut dev, true);
+        configure_tauri_config(&mut dev, &profile);
+        assert_eq!(dev.identifier, "com.scripthub.desktop.dev");
+        assert_eq!(dev.app.windows[0].title, "Script Hub (Dev Isolated)");
+    }
+
+    #[test]
+    fn dev_mode_can_opt_out_of_isolation() {
+        let home = Path::new("/home/user");
+        for flag in ["0", "false", "FALSE", " no ", "off"] {
+            let profile = RuntimeProfile::resolve(true, Some(flag), None);
+            assert!(profile.dev);
+            assert!(!profile.isolated);
+            assert_eq!(
+                profile.identifier("com.scripthub.desktop"),
+                "com.scripthub.desktop"
+            );
+            assert_eq!(profile.label("Script Hub"), "Script Hub (Dev)");
+            assert_eq!(
+                profile.data_root(Some(home), None).unwrap(),
+                home.join(".script-hub")
+            );
+        }
+
+        let profile = RuntimeProfile::resolve(true, Some("0"), None);
+        let mut dev: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        configure_tauri_config(&mut dev, &profile);
         assert_eq!(dev.identifier, "com.scripthub.desktop");
         assert_eq!(dev.app.windows[0].title, "Script Hub (Dev)");
+    }
+
+    #[test]
+    fn dev_mode_custom_data_dir_implies_isolation() {
+        let absolute_dir = std::env::temp_dir().join("script-hub-dev-custom");
+        let profile = RuntimeProfile::resolve(true, Some("0"), Some(absolute_dir.as_os_str()));
+        assert!(profile.isolated);
+        assert_eq!(
+            profile.identifier("com.scripthub.desktop"),
+            "com.scripthub.desktop.dev"
+        );
+        assert_eq!(profile.label("Script Hub"), "Script Hub (Dev Isolated)");
+        assert_eq!(profile.data_root(None, None).unwrap(), absolute_dir);
+
+        let relative_profile =
+            RuntimeProfile::resolve(true, None, Some(OsStr::new(" .tmp/dev-data ")));
+        let cwd = std::env::temp_dir().join("workspace");
+        assert!(relative_profile.isolated);
+        assert_eq!(
+            relative_profile.data_root(None, Some(&cwd)).unwrap(),
+            cwd.join(".tmp/dev-data")
+        );
+
+        let default_profile = RuntimeProfile::resolve(true, None, None);
+        assert!(default_profile.data_root(None, None).is_err());
+    }
+
+    #[test]
+    fn dev_badge_draws_orange_dot_with_white_ring_without_modifying_corner() {
+        let size = 64u32;
+        let base_pixel = [77u8, 91, 184, 255];
+        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+        for _ in 0..(size * size) {
+            rgba.extend_from_slice(&base_pixel);
+        }
+        let source = tauri::image::Image::new_owned(rgba, size, size);
+        let badged = apply_dev_badge(&source);
+        assert_eq!(badged.width(), size);
+        assert_eq!(badged.height(), size);
+
+        let pixel_at = |img: &tauri::image::Image<'_>, x: u32, y: u32| -> [u8; 4] {
+            let idx = ((y * size + x) * 4) as usize;
+            img.rgba()[idx..idx + 4].try_into().unwrap()
+        };
+
+        assert_eq!(pixel_at(&badged, 0, 0), base_pixel);
+        let outer_r = size as f32 * 0.20;
+        let ring = size as f32 * 0.045;
+        let center = (size as f32 - outer_r) as u32;
+        assert_eq!(pixel_at(&badged, center, center), [249, 115, 22, 255]);
+        let ring_x = (size as f32 - ring * 0.5) as u32;
+        assert_eq!(pixel_at(&badged, ring_x, center), [255, 255, 255, 255]);
+        assert_eq!(pixel_at(&source, center, center), base_pixel);
+
+        let empty = tauri::image::Image::new_owned(Vec::new(), 0, 0);
+        let badged_empty = apply_dev_badge(&empty);
+        assert_eq!(badged_empty.width(), 0);
+        assert_eq!(badged_empty.height(), 0);
     }
 }

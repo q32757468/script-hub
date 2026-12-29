@@ -21,6 +21,24 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
+`pnpm tauri dev` 默认启用隔离（独立单实例标识 `com.scripthub.desktop.dev`、窗口与托盘 `Script Hub (Dev Isolated)`、数据目录 `~/.script-hub-dev/`），可与常驻正式版并行运行；也可通过环境变量覆盖数据目录或关闭隔离：
+
+```sh
+# Linux / macOS
+# 指定自定义数据目录（仍保持隔离）
+SCRIPT_HUB_DATA_DIR=/path/to/script-hub-dev pnpm tauri dev
+# 关闭隔离，复用正式版数据目录与单实例锁
+SCRIPT_HUB_DEV_ISOLATED=0 pnpm tauri dev
+```
+
+```powershell
+# Windows PowerShell
+# 指定自定义数据目录（仍保持隔离）
+$env:SCRIPT_HUB_DATA_DIR="D:\script-hub-dev"; pnpm tauri dev
+# 关闭隔离，复用正式版数据目录与单实例锁
+$env:SCRIPT_HUB_DEV_ISOLATED="0"; pnpm tauri dev
+```
+
 仅预览界面：
 
 ```sh
@@ -70,7 +88,7 @@ git push origin v0.1.0
 
 ## 数据
 
-数据根目录固定为用户主目录下的 `.script-hub/`（`pnpm tauri dev` 开发模式使用 `Script Hub (Dev)` 窗口与托盘标识并跳过修改系统开机启动项）：
+数据根目录固定为用户主目录下的 `.script-hub/`（`pnpm tauri dev` 默认隔离到 `.script-hub-dev/` 与 `com.scripthub.desktop.dev`，窗口与托盘标识为 `Script Hub (Dev Isolated)`，并跳过修改系统开机启动项；设置 `SCRIPT_HUB_DATA_DIR` 可指定自定义隔离目录，设置 `SCRIPT_HUB_DEV_ISOLATED=0` 可关闭隔离并复用 `.script-hub/` 与 `Script Hub (Dev)` 标识）：
 
 ```text
 .script-hub/

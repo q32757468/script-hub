@@ -28,11 +28,10 @@ use windows_sys::Win32::{
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 const MAX_SHIM_BYTES: u64 = 16 * 1024;
 const CMD_BUILTINS: &[&str] = &[
-    "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir",
-    "dpath", "echo", "endlocal", "erase", "exit", "for", "ftype", "goto", "if", "keys", "md",
-    "mkdir", "mklink", "move", "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren",
-    "rename", "rmdir", "set", "setlocal", "shift", "start", "time", "title", "type", "ver",
-    "verify", "vol",
+    "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "dpath",
+    "echo", "endlocal", "erase", "exit", "for", "ftype", "goto", "if", "keys", "md", "mkdir",
+    "mklink", "move", "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren", "rename",
+    "rmdir", "set", "setlocal", "shift", "start", "time", "title", "type", "ver", "verify", "vol",
 ];
 
 type Result<T> = std::result::Result<T, String>;
@@ -165,8 +164,7 @@ fn split_direct_command(command: &str) -> Option<(String, &str)> {
 }
 
 fn has_path_component(program: &str) -> bool {
-    program.contains(['\\', '/'])
-        || (program.len() >= 2 && program.as_bytes()[1] == b':')
+    program.contains(['\\', '/']) || (program.len() >= 2 && program.as_bytes()[1] == b':')
 }
 
 fn is_cmd_builtin(program: &str) -> bool {
@@ -324,9 +322,7 @@ fn parse_batch_tokens(text: &str) -> Option<Vec<String>> {
 fn parse_node_invocation_tail(tail: &str, shim_dir: &Path) -> Option<(Vec<String>, PathBuf)> {
     let trimmed = tail.trim();
     let without_star = trimmed.strip_suffix("%*")?;
-    if !without_star.is_empty()
-        && !without_star.ends_with([' ', '\t'])
-    {
+    if !without_star.is_empty() && !without_star.ends_with([' ', '\t']) {
         return None;
     }
     let tokens = parse_batch_tokens(without_star.trim())?;
@@ -886,10 +882,8 @@ mod tests {
     struct TempDir(PathBuf);
     impl TempDir {
         fn new(prefix: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "script-hub-{prefix}-{}",
-                uuid::Uuid::new_v4()
-            ));
+            let dir =
+                std::env::temp_dir().join(format!("script-hub-{prefix}-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
@@ -1033,11 +1027,7 @@ mod tests {
     fn unwraps_npm_cmd_shim_with_node_flags_and_prefers_local_node() {
         let dir = TempDir::new("npm-shim");
         let local_node = dir.path().join("node.exe");
-        let pkg_bin = dir
-            .path()
-            .join("node_modules")
-            .join("demo")
-            .join("bin");
+        let pkg_bin = dir.path().join("node_modules").join("demo").join("bin");
         fs::create_dir_all(&pkg_bin).unwrap();
         let script = pkg_bin.join("cli.js");
         let shim = dir.path().join("demo.cmd");
@@ -1165,7 +1155,10 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" --no-warnings
         assert!(status.success(), "unexpected exit status: {status:?}");
         let parsed: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
         assert_eq!(parsed["ppid"], serde_json::json!(std::process::id()));
-        assert_eq!(parsed["argv"], serde_json::json!(["hello world", "--port=3000"]));
+        assert_eq!(
+            parsed["argv"],
+            serde_json::json!(["hello world", "--port=3000"])
+        );
         assert!(
             parsed["nodePath"]
                 .as_str()
