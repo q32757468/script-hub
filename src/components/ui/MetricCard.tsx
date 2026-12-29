@@ -15,7 +15,10 @@ export function MetricCard({
   return (
     <div className="metric">
       <span>
-        {label} <Icon name={icon} />
+        {label}
+        <span className="metric-icon" aria-hidden="true">
+          <Icon name={icon} size={15} />
+        </span>
       </span>
       <strong>
         {value}

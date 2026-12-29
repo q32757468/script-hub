@@ -1,6 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { KeyboardEvent, MouseEvent } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type Announcements,
+  type DragEndEvent,
+  type DragStartEvent,
+} from "@dnd-kit/core";
+import {
+  restrictToParentElement,
+  restrictToVerticalAxis,
+} from "@dnd-kit/modifiers";
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { call, desktop, emptySnapshot } from "./api";
 import {
   active,
@@ -8,6 +31,7 @@ import {
   parseOutput,
   variableNames,
   normalizeTask,
+  reorderTasks,
   duration,
   dateTime,
   defaultWorkspacePath,
@@ -19,10 +43,12 @@ import {
   updateProgressPercent,
   updateStageText,
   type Config,
+  type ImportedFile,
   type Task,
   type Part,
   type Preview,
   type Output,
+  type Run,
   type Snapshot,
   type UpdateInfo,
   type UpdateProgress,
@@ -89,6 +115,18 @@ function App() {
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
   const [taskContextMenu, setTaskContextMenu] =
     useState<TaskContextMenuState | null>(null);
+  const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
+  const [pendingTaskOrder, setPendingTaskOrder] = useState<string[] | null>(
+    null,
+  );
+  const taskDragSensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: { distance: 4 },
+    }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    }),
+  );
   const [previewResult, setPreview] = useState<Preview | null>(null);
   const [previewFor, setPreviewFor] = useState("");
   const [previewError, setPreviewError] = useState("");
@@ -342,9 +380,23 @@ function App() {
       outputRef.current.scrollTop = outputRef.current.scrollHeight;
   }, [output, follow]);
   useEffect(() => {
-    if (page !== "tasks" || busy || taskDialog || confirm || pendingConfig)
+    if (
+      page !== "tasks" ||
+      busy ||
+      taskDialog ||
+      confirm ||
+      pendingConfig ||
+      draggingTaskId
+    )
       setTaskContextMenu(null);
-  }, [page, busy, taskDialog, confirm, pendingConfig]);
+  }, [page, busy, taskDialog, confirm, pendingConfig, draggingTaskId]);
+  useEffect(() => {
+    if (!draggingTaskId) return;
+    document.body.classList.add("task-dragging");
+    return () => {
+      document.body.classList.remove("task-dragging");
+    };
+  }, [draggingTaskId]);
   function closeTaskDialog() {
     if (busy) return;
     guarded(() => setTaskDialog(null));
@@ -791,6 +843,86 @@ function App() {
       ]
     : [];
 
+  const orderedTasks = pendingTaskOrder
+    ? (() => {
+        const byId = new Map(data.config.tasks.map((t) => [t.id, t]));
+        const ordered = pendingTaskOrder
+          .map((id) => byId.get(id))
+          .filter((t): t is Task => !!t);
+        const seen = new Set(ordered.map((t) => t.id));
+        const extras = data.config.tasks.filter((t) => !seen.has(t.id));
+        return [...ordered, ...extras];
+      })()
+    : data.config.tasks;
+  const isFilteringTasks = query.length > 0;
+  const visibleTasks = orderedTasks.filter((t) =>
+    `${t.name} ${JSON.stringify(t.command)}`
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  );
+  const canReorderTasks =
+    desktop &&
+    !busy &&
+    !data.configError &&
+    !taskDialog &&
+    !confirm &&
+    !pendingConfig &&
+    !isFilteringTasks &&
+    orderedTasks.length > 1;
+  const taskDragAnnouncements: Announcements = {
+    onDragStart({ active: dragged }) {
+      const task = orderedTasks.find((t) => t.id === dragged.id);
+      return task ? `已拾取任务「${task.name}」` : undefined;
+    },
+    onDragOver({ active: dragged, over }) {
+      if (!over) return undefined;
+      const task = orderedTasks.find((t) => t.id === dragged.id);
+      const index = orderedTasks.findIndex((t) => t.id === over.id);
+      return task && index >= 0
+        ? `任务「${task.name}」移动到第 ${index + 1} 位`
+        : undefined;
+    },
+    onDragEnd({ active: dragged, over }) {
+      const task = orderedTasks.find((t) => t.id === dragged.id);
+      if (!task) return undefined;
+      if (!over) return `已取消移动任务「${task.name}」`;
+      const index = orderedTasks.findIndex((t) => t.id === over.id);
+      return index >= 0
+        ? `任务「${task.name}」已放置在第 ${index + 1} 位`
+        : undefined;
+    },
+    onDragCancel({ active: dragged }) {
+      const task = orderedTasks.find((t) => t.id === dragged.id);
+      return task ? `已取消移动任务「${task.name}」` : undefined;
+    },
+  };
+  const handleTaskDragStart = (event: DragStartEvent) => {
+    setTaskContextMenu(null);
+    setDraggingTaskId(String(event.active.id));
+  };
+  const handleTaskDragCancel = () => {
+    setDraggingTaskId(null);
+  };
+  const handleTaskDragEnd = (event: DragEndEvent) => {
+    setDraggingTaskId(null);
+    const { active: dragged, over } = event;
+    if (!canReorderTasks || !over || dragged.id === over.id) return;
+    const nextTasks = reorderTasks(
+      orderedTasks,
+      String(dragged.id),
+      String(over.id),
+    );
+    if (nextTasks === orderedTasks) return;
+    setPendingTaskOrder(nextTasks.map((t) => t.id));
+    void work(async () => {
+      try {
+        await persist({ ...data.config, tasks: nextTasks });
+      } finally {
+        setPendingTaskOrder(null);
+      }
+    }, "reorder");
+  };
+
   const selectPage = (next: Page) =>
     guarded(() => {
       setPage(next);
@@ -1087,7 +1219,13 @@ function App() {
                     <div className="section-title">
                       <h2>
                         我的任务
-                        <span className="task-list-hint">右键任务可管理</span>
+                        <span className="task-list-hint">
+                          {isFilteringTasks
+                            ? "搜索中暂不支持排序 · 右键任务可管理"
+                            : orderedTasks.length > 1
+                              ? "拖动图标排序 · 右键任务可管理"
+                              : "右键任务可管理"}
+                        </span>
                       </h2>
                       <div
                         className={`task-search${searchOpen ? " expanded" : ""}`}
@@ -1133,198 +1271,130 @@ function App() {
                         </Button>
                       </div>
                     </div>
-                    <div
-                      className="task-rows"
-                      role="list"
-                      aria-label="任务列表"
+                    <DndContext
+                      sensors={taskDragSensors}
+                      collisionDetection={closestCenter}
+                      modifiers={[
+                        restrictToVerticalAxis,
+                        restrictToParentElement,
+                      ]}
+                      accessibility={{
+                        screenReaderInstructions: {
+                          draggable:
+                            "按空格或回车键拾取任务，使用上下方向键调整顺序，再次按空格或回车键放置，按 Esc 取消。",
+                        },
+                        announcements: taskDragAnnouncements,
+                      }}
+                      onDragStart={handleTaskDragStart}
+                      onDragEnd={handleTaskDragEnd}
+                      onDragCancel={handleTaskDragCancel}
                     >
-                      {data.config.tasks
-                        .filter((t) =>
-                          `${t.name} ${JSON.stringify(t.command)}`
-                            .toLowerCase()
-                            .includes(query.toLowerCase()),
-                        )
-                        .map((task) => {
-                          const latestRun = data.runs.find(
-                            (r) => r.taskId === task.id,
-                          );
-                          const activeRun = data.runs.find(
-                            (r) => r.taskId === task.id && active(r.status),
-                          );
-                          return (
-                            <div
-                              className="task-row"
-                              role="listitem"
-                              key={task.id}
-                              data-context-open={
-                                taskContextMenu?.taskId === task.id
-                                  ? "true"
-                                  : undefined
-                              }
-                              onContextMenu={(event) => {
-                                if (
-                                  busy ||
-                                  taskDialog ||
-                                  confirm ||
-                                  pendingConfig
-                                )
-                                  return;
-                                event.preventDefault();
-                                event.stopPropagation();
-                                setTaskContextMenu({
-                                  taskId: task.id,
-                                  x: event.clientX,
-                                  y: event.clientY,
-                                });
-                              }}
-                              onKeyDown={(event) => {
-                                if (
-                                  busy ||
-                                  taskDialog ||
-                                  confirm ||
-                                  pendingConfig
-                                )
-                                  return;
-                                if (
-                                  event.key === "ContextMenu" ||
-                                  (event.shiftKey && event.key === "F10")
-                                ) {
+                      <SortableContext
+                        items={visibleTasks.map((t) => t.id)}
+                        strategy={verticalListSortingStrategy}
+                      >
+                        <div
+                          className="task-rows"
+                          role="list"
+                          aria-label="任务列表"
+                          data-any-dragging={
+                            draggingTaskId ? "true" : undefined
+                          }
+                        >
+                          {visibleTasks.map((task) => {
+                            const latestRun = data.runs.find(
+                              (r) => r.taskId === task.id,
+                            );
+                            const activeRun = data.runs.find(
+                              (r) => r.taskId === task.id && active(r.status),
+                            );
+                            return (
+                              <SortableTaskRow
+                                key={task.id}
+                                task={task}
+                                root={data.root}
+                                files={data.files}
+                                latestRun={latestRun}
+                                activeRun={activeRun}
+                                busy={busy}
+                                busyAction={busyAction}
+                                desktop={desktop}
+                                configError={data.configError}
+                                runtimeError={data.runtimeError}
+                                reorderEnabled={canReorderTasks}
+                                contextOpen={
+                                  taskContextMenu?.taskId === task.id
+                                }
+                                onContextMenu={(event) => {
+                                  if (
+                                    busy ||
+                                    taskDialog ||
+                                    confirm ||
+                                    pendingConfig ||
+                                    draggingTaskId
+                                  )
+                                    return;
                                   event.preventDefault();
-                                  const rect =
-                                    event.currentTarget.getBoundingClientRect();
+                                  event.stopPropagation();
                                   setTaskContextMenu({
                                     taskId: task.id,
-                                    x: rect.left + rect.width * 0.6,
-                                    y: rect.top + rect.height / 2,
+                                    x: event.clientX,
+                                    y: event.clientY,
                                   });
+                                }}
+                                onKeyDown={(event) => {
+                                  if (
+                                    busy ||
+                                    taskDialog ||
+                                    confirm ||
+                                    pendingConfig ||
+                                    draggingTaskId
+                                  )
+                                    return;
+                                  if (
+                                    event.key === "ContextMenu" ||
+                                    (event.shiftKey && event.key === "F10")
+                                  ) {
+                                    event.preventDefault();
+                                    const rect =
+                                      event.currentTarget.getBoundingClientRect();
+                                    setTaskContextMenu({
+                                      taskId: task.id,
+                                      x: rect.left + rect.width * 0.6,
+                                      y: rect.top + rect.height / 2,
+                                    });
+                                  }
+                                }}
+                                onRunAction={(action) =>
+                                  void work(
+                                    () => runTaskFromList(task, action),
+                                    `row:${task.id}:${action}`,
+                                  )
                                 }
-                              }}
-                            >
-                              <div className="task-row-content">
-                                <div className="task-row-main">
-                                  <div className="task-row-top">
-                                    <span className="task-symbol">
-                                      <Icon name="terminal" size={16} />
-                                    </span>
-                                    <strong>{task.name}</strong>
-                                  </div>
-                                  <code>
-                                    {task.command.mode === "direct"
-                                      ? task.command.text
-                                      : task.command.parts
-                                          .map((p) => {
-                                            if (p.kind !== "file")
-                                              return p.value;
-                                            const found = findImportedFile(
-                                              data.root,
-                                              data.files,
-                                              p.file_id,
-                                            );
-                                            return found
-                                              ? found.name
-                                              : p.file_id
-                                                ? `${p.file_id}（缺失）`
-                                                : "未选择文件";
-                                          })
-                                          .join(" ")}
-                                  </code>
-                                </div>
-                                {task.autoStart && (
-                                  <span
-                                    title="任务自动启动"
-                                    className="auto-mark"
-                                  >
-                                    A
-                                  </span>
-                                )}
-                              </div>
-                              <div className="task-row-bottom">
-                                <Badge status={latestRun?.status} />
-                              </div>
-                              <div className="task-row-actions button-row">
-                                {activeRun ? (
-                                  <Button
-                                    icon="stop"
-                                    variant="stop"
-                                    loading={
-                                      busyAction === `row:${task.id}:stop`
-                                    }
-                                    disabled={
-                                      busy ||
-                                      !desktop ||
-                                      activeRun.status === "stopping" ||
-                                      activeRun.status === "abnormal"
-                                    }
-                                    title={
-                                      activeRun.status === "abnormal"
-                                        ? "存在异常运行实例，请先核查"
-                                        : undefined
-                                    }
-                                    aria-label={`停止 ${task.name}`}
-                                    onClick={() =>
-                                      void work(
-                                        () => runTaskFromList(task, "stop"),
-                                        `row:${task.id}:stop`,
-                                      )
-                                    }
-                                  >
-                                    {activeRun.status === "stopping"
-                                      ? "停止中…"
-                                      : "停止"}
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    icon="play"
-                                    loading={
-                                      busyAction === `row:${task.id}:start`
-                                    }
-                                    disabled={
-                                      busy ||
-                                      !desktop ||
-                                      !!data.configError ||
-                                      !!data.runtimeError
-                                    }
-                                    title={
-                                      !desktop
-                                        ? "请在桌面应用中使用此功能"
-                                        : undefined
-                                    }
-                                    aria-label={`运行 ${task.name}`}
-                                    onClick={() =>
-                                      void work(
-                                        () => runTaskFromList(task, "start"),
-                                        `row:${task.id}:start`,
-                                      )
-                                    }
-                                  >
-                                    运行
-                                  </Button>
-                                )}
-                              </div>
+                              />
+                            );
+                          })}
+                          {orderedTasks.length === 0 && (
+                            <div className="list-empty">
+                              <Icon name="tasks" size={30} />
+                              <strong>从第一个任务开始</strong>
+                              <p>一条命令，一处管理。</p>
+                              <Button
+                                icon="plus"
+                                disabled={!canCreateTask}
+                                onClick={newTask}
+                              >
+                                新增任务
+                              </Button>
                             </div>
-                          );
-                        })}
-                      {data.config.tasks.length === 0 && (
-                        <div className="list-empty">
-                          <Icon name="tasks" size={30} />
-                          <strong>从第一个任务开始</strong>
-                          <p>一条命令，一处管理。</p>
-                          <Button
-                            icon="plus"
-                            disabled={!canCreateTask}
-                            onClick={newTask}
-                          >
-                            新增任务
-                          </Button>
+                          )}
+                          {orderedTasks.length > 0 &&
+                            visibleTasks.length === 0 && (
+                              <p className="empty-small">没有匹配的任务</p>
+                            )}
                         </div>
-                      )}
-                      {data.config.tasks.length > 0 &&
-                        !data.config.tasks.some((t) =>
-                          `${t.name} ${JSON.stringify(t.command)}`
-                            .toLowerCase()
-                            .includes(query.toLowerCase()),
-                        ) && <p className="empty-small">没有匹配的任务</p>}
-                    </div>
+                      </SortableContext>
+                    </DndContext>
                   </Card>
                 </div>
               </>
@@ -2396,6 +2466,156 @@ function App() {
         onClose={() => setTaskContextMenu(null)}
       />
       <MessageHost />
+    </div>
+  );
+}
+
+function SortableTaskRow({
+  task,
+  root,
+  files,
+  latestRun,
+  activeRun,
+  busy,
+  busyAction,
+  desktop,
+  configError,
+  runtimeError,
+  reorderEnabled,
+  contextOpen,
+  onContextMenu,
+  onKeyDown,
+  onRunAction,
+}: {
+  task: Task;
+  root: string;
+  files: ImportedFile[];
+  latestRun: Run | undefined;
+  activeRun: Run | undefined;
+  busy: boolean;
+  busyAction: string | null;
+  desktop: boolean;
+  configError: string | null;
+  runtimeError: string | null;
+  reorderEnabled: boolean;
+  contextOpen: boolean;
+  onContextMenu: (event: MouseEvent<HTMLDivElement>) => void;
+  onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
+  onRunAction: (action: "start" | "stop") => void;
+}) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: task.id, disabled: !reorderEnabled });
+  return (
+    <div
+      ref={setNodeRef}
+      className="task-row"
+      role="listitem"
+      data-context-open={contextOpen ? "true" : undefined}
+      data-reorderable={reorderEnabled ? "true" : undefined}
+      data-dragging={isDragging ? "true" : undefined}
+      style={{
+        transform: CSS.Translate.toString(transform),
+        transition,
+      }}
+      onContextMenu={onContextMenu}
+      onKeyDown={onKeyDown}
+    >
+      <div className="task-row-content">
+        <div className="task-row-main">
+          <div className="task-row-top">
+            {reorderEnabled ? (
+              <button
+                type="button"
+                className="task-symbol task-drag-handle"
+                title="拖动调整任务顺序"
+                {...attributes}
+                {...listeners}
+                aria-label={`拖动排序 ${task.name}`}
+              >
+                <Icon
+                  name="terminal"
+                  size={16}
+                  className="task-symbol-icon task-symbol-terminal"
+                />
+                <Icon
+                  name="sort-vertical"
+                  size={16}
+                  className="task-symbol-icon task-symbol-drag"
+                />
+              </button>
+            ) : (
+              <span className="task-symbol">
+                <Icon name="terminal" size={16} />
+              </span>
+            )}
+            <strong>{task.name}</strong>
+          </div>
+          <code>
+            {task.command.mode === "direct"
+              ? task.command.text
+              : task.command.parts
+                  .map((p) => {
+                    if (p.kind !== "file") return p.value;
+                    const found = findImportedFile(root, files, p.file_id);
+                    return found
+                      ? found.name
+                      : p.file_id
+                        ? `${p.file_id}（缺失）`
+                        : "未选择文件";
+                  })
+                  .join(" ")}
+          </code>
+        </div>
+        {task.autoStart && (
+          <span title="任务自动启动" className="auto-mark">
+            A
+          </span>
+        )}
+      </div>
+      <div className="task-row-bottom">
+        <Badge status={latestRun?.status} />
+      </div>
+      <div className="task-row-actions button-row">
+        {activeRun ? (
+          <Button
+            icon="stop"
+            variant="stop"
+            loading={busyAction === `row:${task.id}:stop`}
+            disabled={
+              busy ||
+              !desktop ||
+              activeRun.status === "stopping" ||
+              activeRun.status === "abnormal"
+            }
+            title={
+              activeRun.status === "abnormal"
+                ? "存在异常运行实例，请先核查"
+                : undefined
+            }
+            aria-label={`停止 ${task.name}`}
+            onClick={() => onRunAction("stop")}
+          >
+            {activeRun.status === "stopping" ? "停止中…" : "停止"}
+          </Button>
+        ) : (
+          <Button
+            icon="play"
+            loading={busyAction === `row:${task.id}:start`}
+            disabled={busy || !desktop || !!configError || !!runtimeError}
+            title={!desktop ? "请在桌面应用中使用此功能" : undefined}
+            aria-label={`运行 ${task.name}`}
+            onClick={() => onRunAction("start")}
+          >
+            运行
+          </Button>
+        )}
+      </div>
     </div>
   );
 }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   variableNames,
   normalizeTask,
+  reorderTasks,
   active,
   duration,
   parseOutput,
@@ -242,4 +243,32 @@ test("flat file id matching and missing task file detection respect platform cas
     "run.py",
     "missing.py",
   ]);
+});
+
+test("reorderTasks moves tasks cleanly and returns the original array for no-ops", () => {
+  const tasks: Task[] = ["a", "b", "c", "d"].map((id) => ({
+    ...task,
+    id,
+    name: `task-${id}`,
+  }));
+
+  const down = reorderTasks(tasks, "a", "c");
+  assert.deepEqual(
+    down.map((t) => t.id),
+    ["b", "c", "a", "d"],
+  );
+  assert.deepEqual(
+    tasks.map((t) => t.id),
+    ["a", "b", "c", "d"],
+  );
+
+  const up = reorderTasks(tasks, "d", "b");
+  assert.deepEqual(
+    up.map((t) => t.id),
+    ["a", "d", "b", "c"],
+  );
+
+  assert.equal(reorderTasks(tasks, "b", "b"), tasks);
+  assert.equal(reorderTasks(tasks, "missing", "b"), tasks);
+  assert.equal(reorderTasks(tasks, "a", "missing"), tasks);
 });

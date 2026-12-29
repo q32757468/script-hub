@@ -13,14 +13,14 @@ const buttonDisabledState = "disabled:cursor-not-allowed disabled:opacity-45";
 const buttonLoadingState = "disabled:cursor-wait disabled:opacity-85";
 
 const buttonHover =
-  "enabled:hover:border-blue-border enabled:hover:bg-white enabled:hover:shadow-[0_2px_7px] enabled:hover:shadow-blue/4";
+  "enabled:hover:border-blue-border enabled:hover:bg-[#f7f9ff] enabled:hover:text-[#1a2033] enabled:hover:shadow-[0_2px_8px_rgba(61,77,168,0.08)]";
 
 const buttonVariants: Record<ButtonVariant, string> = {
-  default: `border-[rgba(115,121,153,0.15)] bg-[rgba(255,255,255,0.7)] text-[#404a66] ${buttonHover}`,
+  default: `border-[#d6dce9] bg-white text-[#2f3852] shadow-[0_1px_2px_rgba(26,32,51,0.03)] ${buttonHover}`,
   primary:
-    "border-transparent bg-blue text-white shadow-[0_4px_10px] shadow-blue/14 enabled:hover:border-transparent enabled:hover:bg-blue-deep enabled:hover:text-white",
-  "subtle-danger": `border-[rgba(115,121,153,0.15)] bg-[rgba(255,255,255,0.7)] text-[#b75b53] ${buttonHover}`,
-  stop: `border-[#ee937e80] bg-[#fff1ec] text-[#a54e42] ${buttonHover}`,
+    "border-transparent bg-blue text-white shadow-[0_4px_12px_rgba(79,95,190,0.28)] enabled:hover:border-transparent enabled:hover:bg-blue-deep enabled:hover:text-white",
+  "subtle-danger": `border-[#d6dce9] bg-white text-[#b25148] shadow-[0_1px_2px_rgba(26,32,51,0.03)] ${buttonHover}`,
+  stop: `border-[#ecc2b8] bg-[#fff2ee] text-[#a04335] enabled:hover:border-[#e3a799] enabled:hover:bg-[#ffe9e3] enabled:hover:text-[#8f382b]`,
   text: "border-transparent bg-transparent text-blue-deep enabled:hover:bg-white",
   "muted-icon": "border-transparent bg-transparent text-muted",
 };

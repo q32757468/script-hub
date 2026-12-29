@@ -89,6 +89,21 @@ export function variableNames(task: Task): string[] {
   }
   return [...names].sort();
 }
+export function reorderTasks(
+  tasks: Task[],
+  activeId: string,
+  overId: string,
+): Task[] {
+  if (activeId === overId) return tasks;
+  const from = tasks.findIndex((t) => t.id === activeId);
+  const to = tasks.findIndex((t) => t.id === overId);
+  if (from < 0 || to < 0) return tasks;
+  const next = [...tasks];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+
 export function normalizeTask(task: Task): Task {
   return {
     ...task,

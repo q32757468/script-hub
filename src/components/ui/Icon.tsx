@@ -19,7 +19,8 @@ export type IconName =
   | "close"
   | "clock"
   | "chevron-down"
-  | "loader";
+  | "loader"
+  | "sort-vertical";
 
 const iconPaths: Record<IconName, ReactNode> = {
   tasks: (
@@ -85,6 +86,13 @@ const iconPaths: Record<IconName, ReactNode> = {
     <>
       <circle cx="12" cy="12" r="9" opacity="0.28" strokeWidth="2" />
       <path d="M21 12a9 9 0 0 0-9-9" strokeWidth="2" />
+    </>
+  ),
+  "sort-vertical": (
+    <>
+      <path d="M12 4v16" />
+      <path d="m8 8 4-4 4 4" />
+      <path d="m8 16 4 4 4-4" />
     </>
   ),
 };
