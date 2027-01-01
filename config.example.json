@@ -28,5 +28,13 @@
       },
       "autoStart": false
     }
+  ],
+  "links": [
+    {
+      "id": "example-local-admin",
+      "name": "本地开发后台",
+      "url": "http://localhost:3000",
+      "showInTray": true
+    }
   ]
 }
