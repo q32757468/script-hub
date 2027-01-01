@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import {
   DndContext,
   KeyboardSensor,
@@ -21,10 +21,17 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { cn } from "@/lib/utils";
 import { reorderItems } from "../../domain";
-import { classes } from "./classNames";
-import type { ContextMenuPosition } from "./DropdownMenu";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "./context-menu";
 import { Icon, type IconName } from "./Icon";
+import type { ActionMenuItem } from "./SplitButton";
 
 export type SortableItem = {
   id: string;
@@ -188,9 +195,9 @@ export type SortableRowProps = {
   dragTitle: string;
   className?: string;
   reorderEnabled: boolean;
-  contextOpen?: boolean;
   contextMenuDisabled?: boolean;
-  onOpenContextMenu?: (position: ContextMenuPosition) => void;
+  contextMenuItems?: ActionMenuItem[];
+  contextMenuLabel?: string;
   titleAddon?: ReactNode;
   subtitle?: ReactNode;
   contentAddon?: ReactNode;
@@ -205,15 +212,16 @@ export function SortableRow({
   dragTitle,
   className,
   reorderEnabled,
-  contextOpen = false,
   contextMenuDisabled = false,
-  onOpenContextMenu,
+  contextMenuItems,
+  contextMenuLabel,
   titleAddon,
   subtitle,
   contentAddon,
   middle,
   actions,
 }: SortableRowProps) {
+  const [contextOpen, setContextOpen] = useState(false);
   const {
     attributes,
     listeners,
@@ -223,36 +231,37 @@ export function SortableRow({
     isDragging,
   } = useSortable({ id, disabled: !reorderEnabled });
 
-  return (
+  const hasContextMenu = !!contextMenuItems && contextMenuItems.length > 0;
+  const menuDisabled = contextMenuDisabled || isDragging || !hasContextMenu;
+
+  const row = (
     <div
       ref={setNodeRef}
-      className={classes("task-row", className)}
+      className={cn("task-row", className)}
       role="listitem"
-      data-context-open={contextOpen ? "true" : undefined}
+      data-context-open={contextOpen && !menuDisabled ? "true" : undefined}
       data-reorderable={reorderEnabled ? "true" : undefined}
       data-dragging={isDragging ? "true" : undefined}
       style={{
         transform: CSS.Translate.toString(transform),
         transition,
       }}
-      onContextMenu={(event) => {
-        if (contextMenuDisabled || !onOpenContextMenu || isDragging) return;
-        event.preventDefault();
-        event.stopPropagation();
-        onOpenContextMenu({ x: event.clientX, y: event.clientY });
-      }}
       onKeyDown={(event) => {
-        if (contextMenuDisabled || !onOpenContextMenu || isDragging) return;
+        if (menuDisabled || event.defaultPrevented) return;
         if (
           event.key === "ContextMenu" ||
           (event.shiftKey && event.key === "F10")
         ) {
           event.preventDefault();
           const rect = event.currentTarget.getBoundingClientRect();
-          onOpenContextMenu({
-            x: rect.left + rect.width * 0.6,
-            y: rect.top + rect.height / 2,
-          });
+          event.currentTarget.dispatchEvent(
+            new MouseEvent("contextmenu", {
+              bubbles: true,
+              cancelable: true,
+              clientX: rect.left + rect.width * 0.6,
+              clientY: rect.top + rect.height / 2,
+            }),
+          );
         }
       }}
     >
@@ -294,5 +303,30 @@ export function SortableRow({
       {middle}
       <div className="task-row-actions button-row">{actions}</div>
     </div>
+  );
+
+  if (!hasContextMenu) return row;
+
+  return (
+    <ContextMenu onOpenChange={setContextOpen}>
+      <ContextMenuTrigger asChild disabled={menuDisabled}>
+        {row}
+      </ContextMenuTrigger>
+      <ContextMenuContent aria-label={contextMenuLabel ?? `${name} 操作菜单`}>
+        {contextMenuItems.map((item, index) => (
+          <Fragment key={item.id}>
+            {item.dividerBefore && index > 0 && <ContextMenuSeparator />}
+            <ContextMenuItem
+              variant={item.variant}
+              disabled={item.disabled}
+              onSelect={item.onSelect}
+            >
+              {item.icon && <Icon name={item.icon} size={15} />}
+              <span>{item.label}</span>
+            </ContextMenuItem>
+          </Fragment>
+        ))}
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }

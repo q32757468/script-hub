@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { statusText } from "../../domain";
-import { classes } from "./classNames";
+import { cn } from "@/lib/utils";
 
 const badgeVariants: Record<string, string> = {
   idle: "bg-[#eef0f6] text-[#566079]",
@@ -24,7 +24,7 @@ export function Badge({
 }) {
   return (
     <span
-      className={classes(
+      className={cn(
         "inline-flex items-center gap-[5px] whitespace-nowrap rounded-md px-[7px] py-[3px] text-[12px] leading-[16px]",
         badgeVariants[status] ?? badgeVariants.idle,
         className,

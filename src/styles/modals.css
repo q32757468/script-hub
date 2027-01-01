@@ -1,0 +1,140 @@
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: #34426435;
+  backdrop-filter: blur(8px);
+  z-index: 50;
+}
+.modal-backdrop[data-state="open"] {
+  animation: modal-backdrop-in 220ms ease-out both;
+}
+.modal-backdrop[data-state="closed"] {
+  animation: modal-backdrop-out 220ms ease-in both;
+}
+.modal {
+  width: 480px;
+  max-width: calc(100% - 48px);
+  max-height: calc(100% - 48px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: #f7f9fff5;
+  border: 1px solid #fff;
+  border-radius: 16px;
+  padding: 20px;
+  box-shadow: 0 24px 90px #2b3d6c24;
+}
+.modal[data-state="open"] {
+  animation: modal-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.modal[data-state="closed"] {
+  animation: modal-out 220ms ease-in both;
+}
+@keyframes modal-backdrop-in {
+  from {
+    background: #34426400;
+    backdrop-filter: blur(0);
+  }
+}
+@keyframes modal-backdrop-out {
+  to {
+    background: #34426400;
+    backdrop-filter: blur(0);
+  }
+}
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+    scale: 0.97;
+  }
+}
+@keyframes modal-out {
+  to {
+    opacity: 0;
+    translate: 0 8px;
+    scale: 0.98;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .modal-backdrop[data-state],
+  .modal[data-state],
+  .menu-popover[data-state] {
+    animation: none;
+  }
+}
+.modal h2 {
+  font-size: 18px;
+  margin-bottom: 12px;
+}
+.modal p {
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.9;
+  margin-bottom: 22px;
+}
+.modal > .button-row {
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+.inline-error {
+  font-size: 12px;
+  color: var(--color-status-danger);
+}
+.modal .helper {
+  margin-top: -8px;
+  font-size: 12px;
+}
+.modal.task-modal {
+  --task-modal-px: 18px;
+  width: 960px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.modal.task-modal.logs-modal {
+  --task-modal-px: 16px;
+}
+.task-modal .modal-close {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  z-index: 2;
+}
+.task-modal-header {
+  flex-shrink: 0;
+  padding: 16px calc(var(--task-modal-px) + 42px) 12px var(--task-modal-px);
+  border-bottom: 1px solid #73799913;
+  margin-bottom: 0;
+}
+.logs-modal .task-modal-header {
+  padding-top: 14px;
+}
+.editor-body,
+.output-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.editor-body {
+  padding: 14px var(--task-modal-px) 16px;
+}
+.editor-body > :last-child {
+  margin-bottom: 0;
+}
+.output-body {
+  padding: 12px var(--task-modal-px) 0;
+}
+.task-modal h2 {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+.task-modal .terminal-output {
+  height: clamp(220px, 45vh, 520px);
+}
+.task-modal .snapshot-details pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

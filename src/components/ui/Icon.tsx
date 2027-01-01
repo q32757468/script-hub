@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { classes } from "./classNames";
+import { cn } from "@/lib/utils";
 
 export type IconName =
   | "tasks"
@@ -132,7 +132,7 @@ export function Icon({
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
-      className={classes("shrink-0", className)}
+      className={cn("shrink-0", className)}
     >
       {iconPaths[name]}
     </svg>

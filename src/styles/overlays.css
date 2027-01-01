@@ -1,0 +1,170 @@
+.dropdown-trigger svg:last-child {
+  transition: transform 0.16s ease;
+}
+.dropdown-trigger[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+.menu-popover {
+  min-width: 176px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  background: rgba(249, 250, 255, 0.96);
+  backdrop-filter: blur(20px);
+  border: 1px solid #fff;
+  border-radius: 12px;
+  box-shadow:
+    0 14px 36px rgba(43, 61, 108, 0.16),
+    0 2px 8px rgba(43, 61, 108, 0.06),
+    0 0 0 1px rgba(115, 121, 153, 0.12);
+  outline: none;
+  animation: dropdown-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.menu-popover[data-side="top"] {
+  transform-origin: bottom;
+}
+.menu-popover[data-side="bottom"] {
+  transform-origin: top;
+}
+@keyframes dropdown-in {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+    scale: 0.97;
+  }
+}
+.menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #404a66;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+}
+.menu-item[data-highlighted]:not([data-disabled]) {
+  background: var(--color-blue-soft);
+  border-color: transparent;
+  color: var(--color-blue-deep);
+}
+.menu-item[data-disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.menu-item-primary {
+  color: var(--color-blue-deep);
+  font-weight: 600;
+}
+.menu-item-primary[data-highlighted]:not([data-disabled]) {
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+  color: var(--color-blue-deep);
+}
+.menu-item-stop {
+  color: #a54e42;
+}
+.menu-item-stop[data-highlighted]:not([data-disabled]) {
+  background: #fff1ec;
+  border-color: #ee937e55;
+  color: #a54e42;
+}
+.menu-separator {
+  height: 1px;
+  margin: 3px 6px;
+  background: rgba(115, 121, 153, 0.14);
+}
+.split-button {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 7px;
+}
+.split-button-primary:not([data-main-disabled="true"]) {
+  box-shadow: 0 4px 10px color-mix(in srgb, var(--color-blue) 14%, transparent);
+}
+.split-button-arrow {
+  position: relative;
+}
+.split-button-primary .split-button-arrow::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.28);
+  pointer-events: none;
+}
+.split-button-main:hover:not(:disabled),
+.split-button-arrow:hover:not(:disabled) {
+  z-index: 1;
+}
+.split-button-main:focus-visible,
+.split-button-arrow:focus-visible {
+  z-index: 2;
+}
+[data-sonner-toaster] {
+  z-index: 80 !important;
+  font-family: var(--font-app) !important;
+}
+[data-sonner-toaster][data-x-position="center"] [data-sonner-toast] {
+  width: fit-content !important;
+  min-width: 220px;
+  max-width: min(460px, calc(100vw - 32px));
+  left: 50%;
+  translate: -50% 0;
+}
+.sonner-toast {
+  background: rgba(255, 255, 255, 0.94) !important;
+  backdrop-filter: blur(20px);
+  border: 1px solid #fff !important;
+  border-radius: 10px !important;
+  color: var(--color-ink) !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  line-height: 1.45 !important;
+  box-shadow:
+    0 10px 28px rgba(43, 61, 108, 0.14),
+    0 2px 8px rgba(43, 61, 108, 0.06),
+    0 0 0 1px rgba(115, 121, 153, 0.12) !important;
+}
+.sonner-toast-success {
+  box-shadow:
+    0 10px 28px rgba(43, 61, 108, 0.14),
+    0 2px 8px rgba(43, 61, 108, 0.06),
+    0 0 0 1px rgba(104, 199, 174, 0.35) !important;
+}
+.sonner-toast-error {
+  box-shadow:
+    0 10px 28px rgba(43, 61, 108, 0.14),
+    0 2px 8px rgba(43, 61, 108, 0.06),
+    0 0 0 1px rgba(238, 147, 126, 0.45) !important;
+}
+.sonner-toast-warning {
+  box-shadow:
+    0 10px 28px rgba(43, 61, 108, 0.14),
+    0 2px 8px rgba(43, 61, 108, 0.06),
+    0 0 0 1px rgba(201, 136, 29, 0.32) !important;
+}
+.sonner-toast-info {
+  box-shadow:
+    0 10px 28px rgba(43, 61, 108, 0.14),
+    0 2px 8px rgba(43, 61, 108, 0.06),
+    0 0 0 1px rgba(185, 193, 233, 0.65) !important;
+}
+.sonner-toast-title {
+  overflow-wrap: anywhere;
+}
+.sonner-toast-close {
+  border-color: rgba(115, 121, 153, 0.18) !important;
+  background: rgba(255, 255, 255, 0.92) !important;
+  color: var(--color-muted) !important;
+}
