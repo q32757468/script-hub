@@ -63,9 +63,9 @@ pnpm tauri build
 
 ## 发布
 
-更新 `src-tauri/tauri.conf.json`、`package.json` 和 `src-tauri/Cargo.toml` 中的版本号并提交，确保已配置 `TAURI_SIGNING_PRIVATE_KEY`（如有密码还需 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），推送 `v*` 标签即可通过 [release.yml](.github/workflows/release.yml) 构建并发布 Windows 安装包与更新清单：
+版本号以 `package.json` 为单一来源（`src-tauri/tauri.conf.json`、前端回退版本与 [release.yml](.github/workflows/release.yml) 都会自动读取；`src-tauri/Cargo.toml` 可选同步）。更新并提交后，确保已配置 `TAURI_SIGNING_PRIVATE_KEY`（如有密码还需 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），推送 `v*` 标签即可构建并发布 Windows 安装包与更新清单：
 
 ```sh
-git tag v0.1.10
-git push origin v0.1.10
+git tag v0.2.0
+git push origin v0.2.0
 ```

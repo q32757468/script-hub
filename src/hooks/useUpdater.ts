@@ -17,7 +17,7 @@ export function useUpdater({
   totalActive: number;
   setConfirm: (confirmation: Confirmation | null) => void;
 }) {
-  const [appVersion, setAppVersion] = useState(desktop ? "" : "0.1.9");
+  const [appVersion, setAppVersion] = useState(desktop ? "" : __APP_VERSION__);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState("");
@@ -101,7 +101,7 @@ export function useUpdater({
     startupUpdateCheckedRef.current = true;
     void getVersion()
       .then(setAppVersion)
-      .catch(() => setAppVersion("0.1.9"));
+      .catch(() => setAppVersion(__APP_VERSION__));
     void checkForUpdates(true);
   }, [checkForUpdates]);
 

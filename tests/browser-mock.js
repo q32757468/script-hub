@@ -183,7 +183,7 @@
         case "reload_config":
           return;
         case "plugin:app|version":
-          return "0.1.9";
+          return window.__hubTest.version ?? "0.0.0-dev";
         case "check_update":
           return window.__hubTest.update ?? null;
         case "install_update":

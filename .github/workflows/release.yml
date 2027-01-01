@@ -70,7 +70,7 @@ jobs:
             throw 'Uploaded NSIS installer asset was not found on the GitHub Release.'
           }
 
-          $tauriConf = Get-Content -LiteralPath 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $pkg = Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json
           $pubDate = if ($release.publishedAt) {
             ([DateTimeOffset]$release.publishedAt).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
           } else {
@@ -78,7 +78,7 @@ jobs:
           }
 
           $manifest = [ordered]@{
-            version = $tauriConf.version
+            version = $pkg.version
             notes = if ($release.body) { $release.body } else { '' }
             pub_date = $pubDate
             platforms = @{
