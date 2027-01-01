@@ -21,6 +21,14 @@
         autoStart: false,
       },
     ],
+    links: [
+      {
+        id: "example-link",
+        name: "本地开发后台",
+        url: "http://localhost:3000",
+        showInTray: true,
+      },
+    ],
   };
   let files = [];
   const runs = [];
@@ -93,6 +101,12 @@
           return;
         }
         case "open_directory":
+          return;
+        case "open_link":
+        case "open_link_external":
+          if (!config.links.some((link) => link.id === args.linkId)) {
+            throw new Error("未找到对应的快捷链接");
+          }
           return;
         case "save_config":
           if (window.__hubTest.conflict && !args.overwrite)

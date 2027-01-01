@@ -17,3 +17,9 @@ export { MessageHost, message } from "./Message";
 export type { MessageOptions, MessageType } from "./Message";
 export { MetricCard } from "./MetricCard";
 export { Modal } from "./Modal";
+export { SortableList, SortableRow } from "./SortableList";
+export type {
+  SortableItem,
+  SortableListProps,
+  SortableRowProps,
+} from "./SortableList";

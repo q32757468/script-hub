@@ -4,6 +4,8 @@ import {
   variableNames,
   normalizeTask,
   reorderTasks,
+  reorderLinks,
+  validateLinkInput,
   active,
   duration,
   parseOutput,
@@ -16,6 +18,7 @@ import {
   formatBytes,
   updateProgressPercent,
   updateStageText,
+  type Link,
   type Run,
   type Task,
 } from "../src/domain.ts";
@@ -271,4 +274,49 @@ test("reorderTasks moves tasks cleanly and returns the original array for no-ops
   assert.equal(reorderTasks(tasks, "b", "b"), tasks);
   assert.equal(reorderTasks(tasks, "missing", "b"), tasks);
   assert.equal(reorderTasks(tasks, "a", "missing"), tasks);
+});
+
+test("reorderLinks and validateLinkInput enforce safe http/https URLs and names", () => {
+  const links: Link[] = ["a", "b", "c"].map((id) => ({
+    id,
+    name: `link-${id}`,
+    url: `http://localhost:300${id === "a" ? 1 : id === "b" ? 2 : 3}`,
+    showInTray: true,
+  }));
+  assert.deepEqual(
+    reorderLinks(links, "c", "a").map((item) => item.id),
+    ["c", "a", "b"],
+  );
+  assert.equal(reorderLinks(links, "a", "a"), links);
+
+  assert.deepEqual(validateLinkInput("后台", "http://localhost:3000"), {
+    nameError: null,
+    urlError: null,
+    hasCredentials: false,
+  });
+  assert.deepEqual(
+    validateLinkInput("内网", "https://user:pass@example.com/app"),
+    {
+      nameError: null,
+      urlError: null,
+      hasCredentials: true,
+    },
+  );
+  assert.ok(validateLinkInput("   ", "https://example.com").nameError);
+  assert.ok(validateLinkInput("bad\nname", "https://example.com").nameError);
+  for (const invalid of [
+    "",
+    "example.com",
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+    "http://tauri.localhost/index.html",
+    "https://sub.ipc.localhost./x",
+    "https://asset.localhost/",
+    "http://example.com/\nbar",
+  ]) {
+    assert.ok(
+      validateLinkInput("测试", invalid).urlError,
+      `expected error for ${invalid}`,
+    );
+  }
 });

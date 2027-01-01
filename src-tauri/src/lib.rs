@@ -1,5 +1,6 @@
 mod hub;
 mod lightweight;
+mod links;
 mod model;
 mod process;
 mod storage;
@@ -222,41 +223,121 @@ fn save_config(
     config: Config,
     overwrite: bool,
 ) -> Result<()> {
-    let mut hub = state.0.lock().unwrap();
-    let old = hub.config.settings.launch_at_login;
-    let next = config.settings.launch_at_login;
-    hub.save(config, overwrite)?;
-    if (old != next || hub.app_error.is_some())
-        && let Err(error) = apply_autostart(&app, next)
-    {
-        let mut rollback = hub.config.clone();
-        rollback.settings.launch_at_login = old;
-        hub.save(rollback, false)?;
+    let (previous_links, next_links, lightweight_mode, autostart_err) = {
+        let mut hub = state.0.lock().unwrap();
+        let old = hub.config.settings.launch_at_login;
+        let next = config.settings.launch_at_login;
+        let previous_links = hub.config.links.clone();
+        hub.save(config, overwrite)?;
+        let mut autostart_err = None;
+        if (old != next || hub.app_error.is_some())
+            && let Err(error) = apply_autostart(&app, next)
+        {
+            let mut rollback = hub.config.clone();
+            rollback.settings.launch_at_login = old;
+            hub.save(rollback, false)?;
+            autostart_err = Some(error);
+        } else {
+            hub.app_error = None;
+        }
+        (
+            previous_links,
+            hub.config.links.clone(),
+            hub.config.settings.lightweight_mode,
+            autostart_err,
+        )
+    };
+    lightweight::sync_enabled(&app, lightweight_mode);
+    links::sync_windows_after_config_change(&app, &previous_links, &next_links);
+    links::sync_tray_menu(&app);
+    if let Some(error) = autostart_err {
         return Err(error);
     }
-    hub.app_error = None;
-    lightweight::sync_enabled(&app, hub.config.settings.lightweight_mode);
     Ok(())
 }
 
 #[tauri::command]
 fn reload_config(app: tauri::AppHandle, state: tauri::State<Shared>) -> Result<()> {
-    let mut hub = state.0.lock().unwrap();
-    hub.reload()?;
-    apply_autostart(&app, hub.config.settings.launch_at_login)?;
-    hub.app_error = None;
-    lightweight::sync_enabled(&app, hub.config.settings.lightweight_mode);
+    let (previous_links, next_links, lightweight_mode, autostart_err) = {
+        let mut hub = state.0.lock().unwrap();
+        let previous_links = hub.config.links.clone();
+        hub.reload()?;
+        let autostart_err = apply_autostart(&app, hub.config.settings.launch_at_login).err();
+        if autostart_err.is_none() {
+            hub.app_error = None;
+        }
+        (
+            previous_links,
+            hub.config.links.clone(),
+            hub.config.settings.lightweight_mode,
+            autostart_err,
+        )
+    };
+    lightweight::sync_enabled(&app, lightweight_mode);
+    links::sync_windows_after_config_change(&app, &previous_links, &next_links);
+    links::sync_tray_menu(&app);
+    if let Some(error) = autostart_err {
+        return Err(error);
+    }
     Ok(())
 }
 
 #[tauri::command]
 fn recover_config(app: tauri::AppHandle, state: tauri::State<Shared>, backup: bool) -> Result<()> {
-    let mut hub = state.0.lock().unwrap();
-    hub.recover(backup)?;
-    apply_autostart(&app, hub.config.settings.launch_at_login)?;
-    hub.app_error = None;
-    lightweight::sync_enabled(&app, hub.config.settings.lightweight_mode);
+    let (previous_links, next_links, lightweight_mode, autostart_err) = {
+        let mut hub = state.0.lock().unwrap();
+        let previous_links = hub.config.links.clone();
+        hub.recover(backup)?;
+        let autostart_err = apply_autostart(&app, hub.config.settings.launch_at_login).err();
+        if autostart_err.is_none() {
+            hub.app_error = None;
+        }
+        (
+            previous_links,
+            hub.config.links.clone(),
+            hub.config.settings.lightweight_mode,
+            autostart_err,
+        )
+    };
+    lightweight::sync_enabled(&app, lightweight_mode);
+    links::sync_windows_after_config_change(&app, &previous_links, &next_links);
+    links::sync_tray_menu(&app);
+    if let Some(error) = autostart_err {
+        return Err(error);
+    }
     Ok(())
+}
+
+#[tauri::command]
+async fn open_link(app: tauri::AppHandle, link_id: String) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || links::open_or_focus_link_by_id(&app, &link_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn open_link_external(app: tauri::AppHandle, link_id: String) -> Result<()> {
+    let url = {
+        let shared = app.state::<Shared>();
+        let hub = shared.0.lock().unwrap();
+        if hub.config_error.is_some() {
+            return Err("配置未正常加载，无法打开快捷链接".into());
+        }
+        let link = hub
+            .config
+            .links
+            .iter()
+            .find(|item| item.id == link_id)
+            .ok_or_else(|| "未找到对应的快捷链接".to_string())?;
+        model::parse_link_url(&link.url)?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        app.opener()
+            .open_url(url.as_str(), None::<&str>)
+            .map_err(|e| format!("无法在系统浏览器中打开链接：{e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -490,8 +571,10 @@ pub fn run() {
             let shared = Shared(Arc::new(Mutex::new(
                 Hub::open(root).map_err(std::io::Error::other)?,
             )));
-            let (auto_ids, launch_at_login, lightweight_mode, valid) = {
+            app.manage(profile.clone());
+            let (auto_ids, launch_at_login, lightweight_mode, valid, initial_links) = {
                 let hub = shared.0.lock().unwrap();
+                let valid = hub.config_error.is_none();
                 (
                     hub.config
                         .tasks
@@ -501,15 +584,17 @@ pub fn run() {
                         .collect::<Vec<_>>(),
                     hub.config.settings.launch_at_login,
                     hub.config.settings.lightweight_mode,
-                    hub.config_error.is_none(),
+                    valid,
+                    if valid {
+                        hub.config.links.clone()
+                    } else {
+                        vec![]
+                    },
                 )
             };
             lightweight::sync_enabled(app.handle(), lightweight_mode);
             app.manage(shared.clone());
-            use tauri::{
-                menu::{Menu, MenuItem},
-                tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-            };
+            use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
             let label = profile.label("Script Hub");
             let base_icon = app.default_window_icon().ok_or("缺少托盘图标")?;
             let runtime_icon = if profile.dev {
@@ -522,18 +607,27 @@ pub fn run() {
             if let Some(window) = app.get_webview_window(lightweight::MAIN_LABEL) {
                 lightweight::apply_window_icon(app.handle(), &window);
             }
-            let open = MenuItem::with_id(app, "show", format!("打开 {label}"), true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "停止任务并退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &quit])?;
-            TrayIconBuilder::new()
+            let menu = links::build_tray_menu(app.handle(), &label, &initial_links)?;
+            TrayIconBuilder::with_id(links::TRAY_ID)
                 .icon(runtime_icon)
                 .tooltip(&label)
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => show(app),
-                    "quit" => request_exit(app.clone()),
-                    _ => {}
+                .on_menu_event(|app, event| {
+                    let id = event.id.as_ref();
+                    if id == links::MENU_SHOW_ID {
+                        show(app);
+                    } else if id == links::MENU_QUIT_ID {
+                        request_exit(app.clone());
+                    } else if let Some(link_id) = links::link_id_from_menu_id(id) {
+                        let link_id = link_id.to_string();
+                        let app = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Err(err) = links::open_or_focus_link_by_id(&app, &link_id) {
+                                links::report_tray_error(&app, err);
+                            }
+                        });
+                    }
                 })
                 .on_tray_icon_event(|tray, event| {
                     if matches!(
@@ -566,19 +660,25 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if window.label() == lightweight::MAIN_LABEL
-                && let tauri::WindowEvent::CloseRequested { api, .. } = event
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. }
+                if window.label() == lightweight::MAIN_LABEL =>
             {
                 api.prevent_close();
                 lightweight::hide_main(window);
             }
+            tauri::WindowEvent::Destroyed => {
+                links::on_window_destroyed(window.label());
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
             save_config,
             reload_config,
             recover_config,
+            open_link,
+            open_link_external,
             preview_command,
             run_task,
             choose_path,

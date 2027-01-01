@@ -71,12 +71,24 @@ pub struct ImportedFile {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Link {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    #[serde(default = "default_true")]
+    pub show_in_tray: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
     pub version: u32,
     pub settings: Settings,
     pub tasks: Vec<Task>,
+    #[serde(default)]
+    pub links: Vec<Link>,
 }
 
 impl Default for Config {
@@ -85,8 +97,69 @@ impl Default for Config {
             version: VERSION,
             settings: Settings::default(),
             tasks: vec![],
+            links: vec![],
         }
     }
+}
+
+const RESERVED_TAURI_HOSTS: &[&str] = &["tauri.localhost", "ipc.localhost", "asset.localhost"];
+
+pub fn is_reserved_tauri_host(host: &str) -> bool {
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    RESERVED_TAURI_HOSTS.iter().any(|reserved| {
+        normalized == *reserved
+            || normalized
+                .strip_suffix(reserved)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
+}
+
+pub fn is_allowed_link_url(url: &tauri::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url
+            .host_str()
+            .is_some_and(|host| !host.is_empty() && !is_reserved_tauri_host(host))
+}
+
+pub fn redact_url_for_error(raw: &str) -> String {
+    match tauri::Url::parse(raw) {
+        Ok(url) => match url.host_str() {
+            Some(host) => match url.port() {
+                Some(port) => format!("{}://{host}:{port}", url.scheme()),
+                None => format!("{}://{host}", url.scheme()),
+            },
+            None => format!("{}://", url.scheme()),
+        },
+        Err(_) => "<无效 URL>".into(),
+    }
+}
+
+pub fn parse_link_url(raw: &str) -> Result<tauri::Url, String> {
+    if raw.is_empty() {
+        return Err("快捷链接 URL 不能为空".into());
+    }
+    if raw != raw.trim() || raw.chars().any(char::is_control) {
+        return Err("快捷链接 URL 不能包含首尾空白或控制字符".into());
+    }
+    let url = tauri::Url::parse(raw)
+        .map_err(|_| "快捷链接 URL 格式无效，请填写完整的 http:// 或 https:// 地址".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("快捷链接仅支持 http:// 或 https:// 协议".into());
+    }
+    let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
+        return Err("快捷链接 URL 缺少有效主机名".into());
+    };
+    if is_reserved_tauri_host(host) {
+        return Err(format!(
+            "快捷链接不能指向应用内部保留地址（{}）",
+            redact_url_for_error(raw)
+        ));
+    }
+    Ok(url)
+}
+
+pub fn valid_link_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.chars().any(char::is_control)
 }
 
 pub fn valid_file_name(name: &str) -> bool {
@@ -333,6 +406,16 @@ impl Config {
                 return Err("替换后的命令、工作目录和环境变量不能含空字符".into());
             }
         }
+        let mut link_ids = HashSet::new();
+        for link in &self.links {
+            if !valid_id(&link.id) || !link_ids.insert(&link.id) {
+                return Err("快捷链接 ID 必须有效且唯一".into());
+            }
+            if !valid_link_name(&link.name) {
+                return Err("快捷链接名称必填且不能包含控制字符".into());
+            }
+            parse_link_url(&link.url)?;
+        }
         Ok(())
     }
 }
@@ -465,5 +548,85 @@ mod tests {
         )
         .unwrap();
         assert!(!disabled.settings.lightweight_mode);
+        assert!(legacy.links.is_empty());
+    }
+
+    #[test]
+    fn links_validate_url_name_id_and_default_show_in_tray() {
+        let root = std::env::temp_dir().join(format!("script-hub-links-{}", uuid::Uuid::new_v4()));
+        let parsed: Config = serde_json::from_str(
+            r#"{"version":1,"settings":{},"tasks":[],"links":[{"id":"local-1","name":"本地后台","url":"http://127.0.0.1:8080/admin"},{"id":"ipv6","name":"IPv6","url":"http://[::1]:3000/","showInTray":false}]}"#,
+        )
+        .unwrap();
+        assert!(parsed.links[0].show_in_tray);
+        assert!(!parsed.links[1].show_in_tray);
+        assert!(parsed.validate(&root).is_ok());
+
+        for valid_url in [
+            "http://localhost:5173",
+            "https://example.com/path?a=1#b",
+            "http://notauri.localhost:8080",
+            "https://user:pass@internal.example/app",
+        ] {
+            assert!(
+                parse_link_url(valid_url).is_ok(),
+                "should allow {valid_url}"
+            );
+        }
+
+        for invalid_url in [
+            "",
+            "   ",
+            " http://example.com",
+            "http://example.com ",
+            "http://example.com/\nfoo",
+            "http://example.com/\tfoo",
+            "example.com",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "http://tauri.localhost/index.html",
+            "https://TAURI.LOCALHOST./x",
+            "http://sub.ipc.localhost/call",
+            "https://asset.localhost/a",
+        ] {
+            assert!(
+                parse_link_url(invalid_url).is_err(),
+                "should reject {invalid_url:?}"
+            );
+        }
+
+        let err = parse_link_url("https://alice:secret@tauri.localhost:443/").unwrap_err();
+        assert!(!err.contains("secret"));
+        assert!(!err.contains("alice"));
+        assert!(err.contains("https://tauri.localhost"));
+        assert_eq!(
+            redact_url_for_error("https://example.com:8443/callback?token=xyz"),
+            "https://example.com:8443"
+        );
+
+        assert!(!valid_link_name(""));
+        assert!(!valid_link_name("   "));
+        assert!(!valid_link_name("bad\nname"));
+        assert!(!valid_link_name("bad\0name"));
+        assert!(valid_link_name("管理后台 & 日志"));
+
+        let mut dup = parsed.clone();
+        dup.links.push(Link {
+            id: "local-1".into(),
+            name: "重复ID".into(),
+            url: "http://localhost:9000".into(),
+            show_in_tray: true,
+        });
+        assert!(dup.validate(&root).is_err());
+
+        let mut same_name_and_url = parsed;
+        same_name_and_url.links.push(Link {
+            id: "local-2".into(),
+            name: "本地后台".into(),
+            url: "http://127.0.0.1:8080/admin".into(),
+            show_in_tray: true,
+        });
+        assert!(same_name_and_url.validate(&root).is_ok());
     }
 }

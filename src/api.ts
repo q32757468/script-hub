@@ -40,6 +40,7 @@ export const emptySnapshot: Snapshot = {
     version: 1,
     settings: { launchAtLogin: false, lightweightMode: true },
     tasks: [],
+    links: [],
   },
   files: [],
   root: "~/.script-hub",

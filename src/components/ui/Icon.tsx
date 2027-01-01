@@ -3,6 +3,8 @@ import { classes } from "./classNames";
 
 export type IconName =
   | "tasks"
+  | "links"
+  | "external-link"
   | "files"
   | "settings"
   | "edit"
@@ -27,6 +29,19 @@ const iconPaths: Record<IconName, ReactNode> = {
     <>
       <rect x="3" y="3" width="18" height="18" rx="4" />
       <path d="m9 8 4 4-4 4m6 0h2" />
+    </>
+  ),
+  links: (
+    <>
+      <path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.4 4.5" />
+      <path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07L12.6 19.5" />
+    </>
+  ),
+  "external-link": (
+    <>
+      <path d="M14 5h5v5" />
+      <path d="M10 14 19 5" />
+      <path d="M19 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4" />
     </>
   ),
   files: (

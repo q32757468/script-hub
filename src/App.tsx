@@ -1,29 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { KeyboardEvent, MouseEvent } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
-import {
-  DndContext,
-  KeyboardSensor,
-  PointerSensor,
-  closestCenter,
-  useSensor,
-  useSensors,
-  type Announcements,
-  type DragEndEvent,
-  type DragStartEvent,
-} from "@dnd-kit/core";
-import {
-  restrictToParentElement,
-  restrictToVerticalAxis,
-} from "@dnd-kit/modifiers";
-import {
-  SortableContext,
-  sortableKeyboardCoordinates,
-  useSortable,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
 import { call, desktop, emptySnapshot } from "./api";
 import {
   active,
@@ -31,7 +8,7 @@ import {
   parseOutput,
   variableNames,
   normalizeTask,
-  reorderTasks,
+  validateLinkInput,
   duration,
   dateTime,
   defaultWorkspacePath,
@@ -43,12 +20,11 @@ import {
   updateProgressPercent,
   updateStageText,
   type Config,
-  type ImportedFile,
+  type Link,
   type Task,
   type Part,
   type Preview,
   type Output,
-  type Run,
   type Snapshot,
   type UpdateInfo,
   type UpdateProgress,
@@ -62,6 +38,8 @@ import {
   MessageHost,
   MetricCard,
   Modal,
+  SortableList,
+  SortableRow,
   SplitButton,
   message,
   type ContextMenuPosition,
@@ -71,11 +49,12 @@ import {
 } from "./components/ui";
 import { TitleBar } from "./components/TitleBar";
 
-type Page = "tasks" | "files" | "settings";
+type Page = "tasks" | "links" | "files" | "settings";
 type UpdateStatus =
   "idle" | "checking" | "available" | "up-to-date" | "error" | "installing";
 type TaskActionKey = "save" | "start" | "stop" | "restart";
 type TaskContextMenuState = ContextMenuPosition & { taskId: string };
+type LinkContextMenuState = ContextMenuPosition & { linkId: string };
 type Confirmation = {
   title: string;
   body: string;
@@ -115,18 +94,15 @@ function App() {
   const [confirm, setConfirm] = useState<Confirmation | null>(null);
   const [taskContextMenu, setTaskContextMenu] =
     useState<TaskContextMenuState | null>(null);
-  const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
-  const [pendingTaskOrder, setPendingTaskOrder] = useState<string[] | null>(
-    null,
-  );
-  const taskDragSensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: { distance: 4 },
-    }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    }),
-  );
+  const [linkDraft, setLinkDraft] = useState<Link | null>(null);
+  const [linkBaseline, setLinkBaseline] = useState("");
+  const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const [linkSubmitAttempted, setLinkSubmitAttempted] = useState(false);
+  const [linkQuery, setLinkQuery] = useState("");
+  const [linkSearchOpen, setLinkSearchOpen] = useState(false);
+  const linkSearchToggleRef = useRef<HTMLButtonElement>(null);
+  const [linkContextMenu, setLinkContextMenu] =
+    useState<LinkContextMenuState | null>(null);
   const [previewResult, setPreview] = useState<Preview | null>(null);
   const [previewFor, setPreviewFor] = useState("");
   const [previewError, setPreviewError] = useState("");
@@ -151,6 +127,10 @@ function App() {
   updateInfoRef.current = updateInfo;
   const preview = previewFor === JSON.stringify(draft) ? previewResult : null;
   const dirty = !!draft && JSON.stringify(draft) !== baseline;
+  const linkDirty = !!linkDraft && JSON.stringify(linkDraft) !== linkBaseline;
+  const linkValidation = linkDraft
+    ? validateLinkInput(linkDraft.name, linkDraft.url)
+    : null;
   const taskRuns = data.runs.filter((r) => r.taskId === selected);
   const latest = taskRuns[0];
   const run = taskRuns.find((r) => r.id === chosenRun) ?? latest;
@@ -384,22 +364,44 @@ function App() {
       page !== "tasks" ||
       busy ||
       taskDialog ||
+      linkDialogOpen ||
       confirm ||
-      pendingConfig ||
-      draggingTaskId
+      pendingConfig
     )
       setTaskContextMenu(null);
-  }, [page, busy, taskDialog, confirm, pendingConfig, draggingTaskId]);
+  }, [page, busy, taskDialog, linkDialogOpen, confirm, pendingConfig]);
   useEffect(() => {
-    if (!draggingTaskId) return;
-    document.body.classList.add("task-dragging");
-    return () => {
-      document.body.classList.remove("task-dragging");
-    };
-  }, [draggingTaskId]);
+    if (
+      page !== "links" ||
+      busy ||
+      taskDialog ||
+      linkDialogOpen ||
+      confirm ||
+      pendingConfig
+    )
+      setLinkContextMenu(null);
+  }, [page, busy, taskDialog, linkDialogOpen, confirm, pendingConfig]);
   function closeTaskDialog() {
     if (busy) return;
     guarded(() => setTaskDialog(null));
+  }
+  function closeLinkDialog() {
+    if (busy) return;
+    if (linkDirty) {
+      setConfirm({
+        title: "放弃未保存的修改？",
+        body: "当前快捷链接的修改尚未保存，继续后会丢失这些修改。",
+        action: () => {
+          setLinkDialogOpen(false);
+          setLinkSubmitAttempted(false);
+          setLinkBaseline(linkDraft ? JSON.stringify(linkDraft) : "");
+        },
+        label: "放弃修改并继续",
+      });
+      return;
+    }
+    setLinkDialogOpen(false);
+    setLinkSubmitAttempted(false);
   }
   const closeConfirm = useCallback(() => {
     setConfirm(null);
@@ -609,6 +611,20 @@ function App() {
       await call("reload_config");
       const next = await refresh();
       loadTask(next.config.tasks.find((t) => t.id === selected) ?? null);
+      if (linkDialogOpen && linkDraft) {
+        const diskLink = next.config.links.find(
+          (item) => item.id === linkDraft.id,
+        );
+        if (diskLink) {
+          setLinkDraft(clone(diskLink));
+          setLinkBaseline(JSON.stringify(diskLink));
+        } else {
+          setLinkDraft(null);
+          setLinkBaseline("");
+        }
+        setLinkDialogOpen(false);
+        setLinkSubmitAttempted(false);
+      }
       setPendingConfig(null);
       message.success("已加载磁盘配置。任务自动启动不会再次触发。");
     }, "reload");
@@ -626,6 +642,74 @@ function App() {
     }
   };
   const canCreateTask = desktop && !!data.root && !data.configError && !busy;
+  const canCreateLink = desktop && !data.configError && !busy;
+  function newLink() {
+    const next: Link = {
+      id: crypto.randomUUID(),
+      name: "",
+      url: "",
+      showInTray: true,
+    };
+    setLinkDraft(next);
+    setLinkBaseline(JSON.stringify(next));
+    setLinkSubmitAttempted(false);
+    setLinkDialogOpen(true);
+  }
+  function openLinkDialog(link: Link) {
+    const copy = clone(link);
+    setLinkDraft(copy);
+    setLinkBaseline(JSON.stringify(copy));
+    setLinkSubmitAttempted(false);
+    setLinkDialogOpen(true);
+  }
+  const existingLink = linkDraft
+    ? data.config.links.find((item) => item.id === linkDraft.id)
+    : undefined;
+  const linkSaveNoop =
+    !!existingLink &&
+    !!linkDraft &&
+    existingLink.name === linkDraft.name.trim() &&
+    existingLink.url === linkDraft.url.trim() &&
+    existingLink.showInTray === linkDraft.showInTray;
+  const showLinkNameError =
+    !!linkDraft &&
+    (linkSubmitAttempted || linkDraft.name.length > 0) &&
+    !!linkValidation?.nameError;
+  const showLinkUrlError =
+    !!linkDraft &&
+    (linkSubmitAttempted || linkDraft.url.length > 0) &&
+    !!linkValidation?.urlError;
+  async function saveLink(normalized: Link) {
+    const config = clone(data.config);
+    const index = config.links.findIndex((item) => item.id === normalized.id);
+    if (index < 0) config.links.push(normalized);
+    else config.links[index] = normalized;
+    await persist(config);
+    setLinkDraft(normalized);
+    setLinkBaseline(JSON.stringify(normalized));
+    setLinkSubmitAttempted(false);
+    setLinkDialogOpen(false);
+    message.success("快捷链接已保存。");
+  }
+  function requestDeleteLink(link: Link) {
+    setConfirm({
+      title: "删除快捷链接？",
+      body: `将删除快捷链接「${link.name}」。若该链接的独立窗口正处于打开状态，也将一并关闭。`,
+      label: "删除链接",
+      action: () =>
+        void work(async () => {
+          const config = clone(data.config);
+          config.links = config.links.filter((item) => item.id !== link.id);
+          await persist(config);
+          if (linkDraft?.id === link.id) {
+            setLinkDialogOpen(false);
+            setLinkDraft(null);
+            setLinkBaseline("");
+          }
+          message.success("快捷链接已删除。");
+        }, `link:${link.id}:delete`),
+    });
+  }
   const isNewTask =
     !!draft && !data.config.tasks.some((task) => task.id === draft.id);
   const saveDisabled = busy || !dirty || !!data.configError;
@@ -843,23 +927,7 @@ function App() {
       ]
     : [];
 
-  const orderedTasks = pendingTaskOrder
-    ? (() => {
-        const byId = new Map(data.config.tasks.map((t) => [t.id, t]));
-        const ordered = pendingTaskOrder
-          .map((id) => byId.get(id))
-          .filter((t): t is Task => !!t);
-        const seen = new Set(ordered.map((t) => t.id));
-        const extras = data.config.tasks.filter((t) => !seen.has(t.id));
-        return [...ordered, ...extras];
-      })()
-    : data.config.tasks;
   const isFilteringTasks = query.length > 0;
-  const visibleTasks = orderedTasks.filter((t) =>
-    `${t.name} ${JSON.stringify(t.command)}`
-      .toLowerCase()
-      .includes(query.toLowerCase()),
-  );
   const canReorderTasks =
     desktop &&
     !busy &&
@@ -868,60 +936,66 @@ function App() {
     !confirm &&
     !pendingConfig &&
     !isFilteringTasks &&
-    orderedTasks.length > 1;
-  const taskDragAnnouncements: Announcements = {
-    onDragStart({ active: dragged }) {
-      const task = orderedTasks.find((t) => t.id === dragged.id);
-      return task ? `已拾取任务「${task.name}」` : undefined;
-    },
-    onDragOver({ active: dragged, over }) {
-      if (!over) return undefined;
-      const task = orderedTasks.find((t) => t.id === dragged.id);
-      const index = orderedTasks.findIndex((t) => t.id === over.id);
-      return task && index >= 0
-        ? `任务「${task.name}」移动到第 ${index + 1} 位`
-        : undefined;
-    },
-    onDragEnd({ active: dragged, over }) {
-      const task = orderedTasks.find((t) => t.id === dragged.id);
-      if (!task) return undefined;
-      if (!over) return `已取消移动任务「${task.name}」`;
-      const index = orderedTasks.findIndex((t) => t.id === over.id);
-      return index >= 0
-        ? `任务「${task.name}」已放置在第 ${index + 1} 位`
-        : undefined;
-    },
-    onDragCancel({ active: dragged }) {
-      const task = orderedTasks.find((t) => t.id === dragged.id);
-      return task ? `已取消移动任务「${task.name}」` : undefined;
-    },
-  };
-  const handleTaskDragStart = (event: DragStartEvent) => {
-    setTaskContextMenu(null);
-    setDraggingTaskId(String(event.active.id));
-  };
-  const handleTaskDragCancel = () => {
-    setDraggingTaskId(null);
-  };
-  const handleTaskDragEnd = (event: DragEndEvent) => {
-    setDraggingTaskId(null);
-    const { active: dragged, over } = event;
-    if (!canReorderTasks || !over || dragged.id === over.id) return;
-    const nextTasks = reorderTasks(
-      orderedTasks,
-      String(dragged.id),
-      String(over.id),
-    );
-    if (nextTasks === orderedTasks) return;
-    setPendingTaskOrder(nextTasks.map((t) => t.id));
-    void work(async () => {
-      try {
-        await persist({ ...data.config, tasks: nextTasks });
-      } finally {
-        setPendingTaskOrder(null);
-      }
-    }, "reorder");
-  };
+    data.config.tasks.length > 1;
+  const isFilteringLinks = linkQuery.trim().length > 0;
+  const canReorderLinks =
+    desktop &&
+    !busy &&
+    !data.configError &&
+    !taskDialog &&
+    !linkDialogOpen &&
+    !confirm &&
+    !pendingConfig &&
+    !isFilteringLinks &&
+    data.config.links.length > 1;
+  const contextLink = linkContextMenu
+    ? (data.config.links.find((item) => item.id === linkContextMenu.linkId) ??
+      null)
+    : null;
+  const linkContextMenuItems: DropdownMenuItem[] = contextLink
+    ? [
+        {
+          id: "open",
+          label: "打开",
+          icon: "arrow",
+          variant: "primary",
+          disabled: busy || !desktop || !!data.configError,
+          onSelect: () =>
+            void work(
+              () => call("open_link", { linkId: contextLink.id }),
+              `link:${contextLink.id}:open`,
+            ),
+        },
+        {
+          id: "open-external",
+          label: "在系统浏览器打开",
+          icon: "external-link",
+          disabled: busy || !desktop || !!data.configError,
+          onSelect: () =>
+            void work(
+              () => call("open_link_external", { linkId: contextLink.id }),
+              `link:${contextLink.id}:external`,
+            ),
+        },
+        {
+          id: "edit",
+          label: "编辑",
+          icon: "edit",
+          dividerBefore: true,
+          disabled: busy || !desktop || !!data.configError,
+          onSelect: () => openLinkDialog(contextLink),
+        },
+        {
+          id: "delete",
+          label: "删除",
+          icon: "trash",
+          variant: "stop",
+          dividerBefore: true,
+          disabled: busy || !desktop || !!data.configError,
+          onSelect: () => requestDeleteLink(contextLink),
+        },
+      ]
+    : [];
 
   const selectPage = (next: Page) =>
     guarded(() => {
@@ -935,7 +1009,7 @@ function App() {
       <div className="app-body">
         <aside
           className="sidebar"
-          inert={!!taskDialog || !!confirm || !!pendingConfig}
+          inert={!!taskDialog || linkDialogOpen || !!confirm || !!pendingConfig}
         >
           <div className="brand" data-tauri-drag-region>
             <span className="brand-icon">
@@ -947,15 +1021,18 @@ function App() {
           </div>
           <div className="nav-caption">工作空间</div>
           <nav>
-            {(["tasks", "files"] as const).map((p) => (
+            {(["tasks", "links", "files"] as const).map((p) => (
               <button
                 key={p}
                 className={page === p ? "nav-item selected" : "nav-item"}
                 onClick={() => selectPage(p)}
               >
                 <Icon name={p} />
-                <span>{{ tasks: "任务", files: "导入文件" }[p]}</span>
+                <span>
+                  {{ tasks: "任务", links: "快捷链接", files: "导入文件" }[p]}
+                </span>
                 {p === "tasks" && <b>{data.config.tasks.length}</b>}
+                {p === "links" && <b>{data.config.links.length}</b>}
               </button>
             ))}
           </nav>
@@ -976,7 +1053,7 @@ function App() {
         </aside>
         <main
           className="main-content"
-          inert={!!taskDialog || !!confirm || !!pendingConfig}
+          inert={!!taskDialog || linkDialogOpen || !!confirm || !!pendingConfig}
         >
           <header className="page-header" data-tauri-drag-region>
             <div>
@@ -985,6 +1062,7 @@ function App() {
                 {
                   {
                     tasks: "WORKSPACE",
+                    links: "LINKS",
                     files: "FILES",
                     settings: "PREFERENCES",
                   }[page]
@@ -994,6 +1072,7 @@ function App() {
                 {
                   {
                     tasks: "让本机任务，井然有序。",
+                    links: "常用网页，一键直达。",
                     files: "管理你的导入文件。",
                     settings: "按你的习惯工作。",
                   }[page]
@@ -1003,6 +1082,7 @@ function App() {
                 {
                   {
                     tasks: "保存命令、管理运行，专注正在做的事。",
+                    links: "配置独立窗口打开的网址，也可放到托盘菜单随时唤起。",
                     files: "直接管理 files 目录中的文件，支持导入或手动放入。",
                     settings: "配置保存在用户主目录，随时可以直接编辑。",
                   }[page]
@@ -1018,6 +1098,17 @@ function App() {
                 onClick={() => guarded(newTask)}
               >
                 新增任务
+              </Button>
+            )}
+            {page === "links" && (
+              <Button
+                icon="plus"
+                variant="primary"
+                size="page"
+                disabled={!canCreateLink}
+                onClick={newLink}
+              >
+                新增链接
               </Button>
             )}
             {page === "files" && (
@@ -1222,7 +1313,7 @@ function App() {
                         <span className="task-list-hint">
                           {isFilteringTasks
                             ? "搜索中暂不支持排序 · 右键任务可管理"
-                            : orderedTasks.length > 1
+                            : data.config.tasks.length > 1
                               ? "拖动图标排序 · 右键任务可管理"
                               : "右键任务可管理"}
                         </span>
@@ -1271,133 +1362,327 @@ function App() {
                         </Button>
                       </div>
                     </div>
-                    <DndContext
-                      sensors={taskDragSensors}
-                      collisionDetection={closestCenter}
-                      modifiers={[
-                        restrictToVerticalAxis,
-                        restrictToParentElement,
-                      ]}
-                      accessibility={{
-                        screenReaderInstructions: {
-                          draggable:
-                            "按空格或回车键拾取任务，使用上下方向键调整顺序，再次按空格或回车键放置，按 Esc 取消。",
-                        },
-                        announcements: taskDragAnnouncements,
-                      }}
-                      onDragStart={handleTaskDragStart}
-                      onDragEnd={handleTaskDragEnd}
-                      onDragCancel={handleTaskDragCancel}
-                    >
-                      <SortableContext
-                        items={visibleTasks.map((t) => t.id)}
-                        strategy={verticalListSortingStrategy}
-                      >
-                        <div
-                          className="task-rows"
-                          role="list"
-                          aria-label="任务列表"
-                          data-any-dragging={
-                            draggingTaskId ? "true" : undefined
-                          }
-                        >
-                          {visibleTasks.map((task) => {
-                            const latestRun = data.runs.find(
-                              (r) => r.taskId === task.id,
-                            );
-                            const activeRun = data.runs.find(
-                              (r) => r.taskId === task.id && active(r.status),
-                            );
-                            return (
-                              <SortableTaskRow
-                                key={task.id}
-                                task={task}
-                                root={data.root}
-                                files={data.files}
-                                latestRun={latestRun}
-                                activeRun={activeRun}
-                                busy={busy}
-                                busyAction={busyAction}
-                                desktop={desktop}
-                                configError={data.configError}
-                                runtimeError={data.runtimeError}
-                                reorderEnabled={canReorderTasks}
-                                contextOpen={
-                                  taskContextMenu?.taskId === task.id
-                                }
-                                onContextMenu={(event) => {
-                                  if (
-                                    busy ||
-                                    taskDialog ||
-                                    confirm ||
-                                    pendingConfig ||
-                                    draggingTaskId
-                                  )
-                                    return;
-                                  event.preventDefault();
-                                  event.stopPropagation();
-                                  setTaskContextMenu({
-                                    taskId: task.id,
-                                    x: event.clientX,
-                                    y: event.clientY,
-                                  });
-                                }}
-                                onKeyDown={(event) => {
-                                  if (
-                                    busy ||
-                                    taskDialog ||
-                                    confirm ||
-                                    pendingConfig ||
-                                    draggingTaskId
-                                  )
-                                    return;
-                                  if (
-                                    event.key === "ContextMenu" ||
-                                    (event.shiftKey && event.key === "F10")
-                                  ) {
-                                    event.preventDefault();
-                                    const rect =
-                                      event.currentTarget.getBoundingClientRect();
-                                    setTaskContextMenu({
-                                      taskId: task.id,
-                                      x: rect.left + rect.width * 0.6,
-                                      y: rect.top + rect.height / 2,
-                                    });
-                                  }
-                                }}
-                                onRunAction={(action) =>
-                                  void work(
-                                    () => runTaskFromList(task, action),
-                                    `row:${task.id}:${action}`,
-                                  )
-                                }
-                              />
-                            );
-                          })}
-                          {orderedTasks.length === 0 && (
-                            <div className="list-empty">
-                              <Icon name="tasks" size={30} />
-                              <strong>从第一个任务开始</strong>
-                              <p>一条命令，一处管理。</p>
-                              <Button
-                                icon="plus"
-                                disabled={!canCreateTask}
-                                onClick={newTask}
-                              >
-                                新增任务
-                              </Button>
-                            </div>
-                          )}
-                          {orderedTasks.length > 0 &&
-                            visibleTasks.length === 0 && (
-                              <p className="empty-small">没有匹配的任务</p>
-                            )}
+                    <SortableList
+                      items={data.config.tasks}
+                      filter={
+                        isFilteringTasks
+                          ? (task) =>
+                              `${task.name} ${JSON.stringify(task.command)}`
+                                .toLowerCase()
+                                .includes(query.toLowerCase())
+                          : undefined
+                      }
+                      itemLabel="任务"
+                      listLabel="任务列表"
+                      reorderEnabled={canReorderTasks}
+                      onDragStart={() => setTaskContextMenu(null)}
+                      onReorder={(nextTasks) =>
+                        work(
+                          () => persist({ ...data.config, tasks: nextTasks }),
+                          "reorder",
+                        )
+                      }
+                      empty={
+                        <div className="list-empty">
+                          <Icon name="tasks" size={30} />
+                          <strong>从第一个任务开始</strong>
+                          <p>一条命令，一处管理。</p>
+                          <Button
+                            icon="plus"
+                            disabled={!canCreateTask}
+                            onClick={newTask}
+                          >
+                            新增任务
+                          </Button>
                         </div>
-                      </SortableContext>
-                    </DndContext>
+                      }
+                      noMatch={<p className="empty-small">没有匹配的任务</p>}
+                      renderItem={(task, { reorderEnabled, anyDragging }) => {
+                        const latestRun = data.runs.find(
+                          (r) => r.taskId === task.id,
+                        );
+                        const activeRun = data.runs.find(
+                          (r) => r.taskId === task.id && active(r.status),
+                        );
+                        return (
+                          <SortableRow
+                            key={task.id}
+                            id={task.id}
+                            name={task.name}
+                            icon="terminal"
+                            dragTitle="拖动调整任务顺序"
+                            reorderEnabled={reorderEnabled}
+                            contextOpen={taskContextMenu?.taskId === task.id}
+                            contextMenuDisabled={
+                              busy ||
+                              !!taskDialog ||
+                              !!confirm ||
+                              !!pendingConfig ||
+                              anyDragging
+                            }
+                            onOpenContextMenu={(position) =>
+                              setTaskContextMenu({
+                                taskId: task.id,
+                                ...position,
+                              })
+                            }
+                            subtitle={
+                              <code>
+                                {task.command.mode === "direct"
+                                  ? task.command.text
+                                  : task.command.parts
+                                      .map((p) => {
+                                        if (p.kind !== "file") return p.value;
+                                        const found = findImportedFile(
+                                          data.root,
+                                          data.files,
+                                          p.file_id,
+                                        );
+                                        return found
+                                          ? found.name
+                                          : p.file_id
+                                            ? `${p.file_id}（缺失）`
+                                            : "未选择文件";
+                                      })
+                                      .join(" ")}
+                              </code>
+                            }
+                            contentAddon={
+                              task.autoStart && (
+                                <span
+                                  title="任务自动启动"
+                                  className="auto-mark"
+                                >
+                                  A
+                                </span>
+                              )
+                            }
+                            middle={
+                              <div className="task-row-bottom">
+                                <Badge status={latestRun?.status} />
+                              </div>
+                            }
+                            actions={
+                              activeRun ? (
+                                <Button
+                                  icon="stop"
+                                  variant="stop"
+                                  loading={busyAction === `row:${task.id}:stop`}
+                                  disabled={
+                                    busy ||
+                                    !desktop ||
+                                    activeRun.status === "stopping" ||
+                                    activeRun.status === "abnormal"
+                                  }
+                                  title={
+                                    activeRun.status === "abnormal"
+                                      ? "存在异常运行实例，请先核查"
+                                      : undefined
+                                  }
+                                  aria-label={`停止 ${task.name}`}
+                                  onClick={() =>
+                                    void work(
+                                      () => runTaskFromList(task, "stop"),
+                                      `row:${task.id}:stop`,
+                                    )
+                                  }
+                                >
+                                  {activeRun.status === "stopping"
+                                    ? "停止中…"
+                                    : "停止"}
+                                </Button>
+                              ) : (
+                                <Button
+                                  icon="play"
+                                  loading={
+                                    busyAction === `row:${task.id}:start`
+                                  }
+                                  disabled={
+                                    busy ||
+                                    !desktop ||
+                                    !!data.configError ||
+                                    !!data.runtimeError
+                                  }
+                                  title={
+                                    !desktop
+                                      ? "请在桌面应用中使用此功能"
+                                      : undefined
+                                  }
+                                  aria-label={`运行 ${task.name}`}
+                                  onClick={() =>
+                                    void work(
+                                      () => runTaskFromList(task, "start"),
+                                      `row:${task.id}:start`,
+                                    )
+                                  }
+                                >
+                                  运行
+                                </Button>
+                              )
+                            }
+                          />
+                        );
+                      }}
+                    />
                   </Card>
                 </div>
               </>
+            )}
+            {page === "links" && (
+              <Card className="task-list">
+                <div className="section-title">
+                  <h2>
+                    快捷链接
+                    <span className="task-list-hint">
+                      {isFilteringLinks
+                        ? "搜索中暂不支持排序 · 右键链接可管理"
+                        : data.config.links.length > 1
+                          ? "拖动图标排序 · 右键链接可管理"
+                          : "右键链接可管理"}
+                    </span>
+                  </h2>
+                  <div
+                    className={`task-search${linkSearchOpen ? " expanded" : ""}`}
+                  >
+                    {linkSearchOpen && (
+                      <input
+                        id="link-search"
+                        autoFocus
+                        type="search"
+                        aria-label="搜索快捷链接"
+                        placeholder="搜索名称或网址…"
+                        value={linkQuery}
+                        onChange={(e) => setLinkQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            setLinkSearchOpen(false);
+                            setLinkQuery("");
+                            linkSearchToggleRef.current?.focus();
+                          }
+                        }}
+                      />
+                    )}
+                    <Button
+                      ref={linkSearchToggleRef}
+                      type="button"
+                      size="icon"
+                      variant="muted-icon"
+                      className="task-search-toggle"
+                      aria-label={linkSearchOpen ? "收起搜索" : "搜索快捷链接"}
+                      title={linkSearchOpen ? "收起搜索" : "搜索快捷链接"}
+                      aria-expanded={linkSearchOpen}
+                      aria-controls={linkSearchOpen ? "link-search" : undefined}
+                      onClick={() => {
+                        setLinkSearchOpen(!linkSearchOpen);
+                        if (linkSearchOpen) setLinkQuery("");
+                      }}
+                    >
+                      <Icon
+                        name={linkSearchOpen ? "close" : "search"}
+                        size={16}
+                      />
+                    </Button>
+                  </div>
+                </div>
+                <SortableList
+                  items={data.config.links}
+                  filter={
+                    isFilteringLinks
+                      ? (link) =>
+                          `${link.name} ${link.url}`
+                            .toLowerCase()
+                            .includes(linkQuery.trim().toLowerCase())
+                      : undefined
+                  }
+                  itemLabel="快捷链接"
+                  listLabel="快捷链接列表"
+                  reorderEnabled={canReorderLinks}
+                  onDragStart={() => setLinkContextMenu(null)}
+                  onReorder={(nextLinks) =>
+                    work(
+                      () => persist({ ...data.config, links: nextLinks }),
+                      "reorder-links",
+                    )
+                  }
+                  empty={
+                    <div className="list-empty">
+                      <Icon name="links" size={30} />
+                      <strong>添加第一个快捷链接</strong>
+                      <p>
+                        本地服务后台或常用站点，一键以独立窗口打开，也可放到托盘菜单直达。
+                      </p>
+                      <Button
+                        icon="plus"
+                        disabled={!canCreateLink}
+                        onClick={newLink}
+                      >
+                        新增链接
+                      </Button>
+                    </div>
+                  }
+                  noMatch={<p className="empty-small">没有匹配的快捷链接</p>}
+                  renderItem={(link, { reorderEnabled, anyDragging }) => (
+                    <SortableRow
+                      key={link.id}
+                      id={link.id}
+                      name={link.name}
+                      icon="links"
+                      dragTitle="拖动调整链接顺序"
+                      className="link-row"
+                      reorderEnabled={reorderEnabled}
+                      contextOpen={linkContextMenu?.linkId === link.id}
+                      contextMenuDisabled={
+                        busy ||
+                        !!taskDialog ||
+                        linkDialogOpen ||
+                        !!confirm ||
+                        !!pendingConfig ||
+                        anyDragging
+                      }
+                      onOpenContextMenu={(position) =>
+                        setLinkContextMenu({ linkId: link.id, ...position })
+                      }
+                      titleAddon={
+                        link.showInTray && (
+                          <span
+                            title="在系统托盘菜单中显示"
+                            className="link-tray-tag"
+                          >
+                            托盘
+                          </span>
+                        )
+                      }
+                      subtitle={
+                        <code className="link-row-url" title={link.url}>
+                          {link.url}
+                        </code>
+                      }
+                      actions={
+                        <Button
+                          icon="arrow"
+                          loading={busyAction === `link:${link.id}:open`}
+                          disabled={busy || !desktop || !!data.configError}
+                          title={
+                            !desktop
+                              ? "请在桌面应用中使用此功能"
+                              : "在独立窗口中打开"
+                          }
+                          aria-label={`打开 ${link.name}`}
+                          onClick={() =>
+                            void work(
+                              () => call("open_link", { linkId: link.id }),
+                              `link:${link.id}:open`,
+                            )
+                          }
+                        >
+                          打开
+                        </Button>
+                      }
+                    />
+                  )}
+                />
+              </Card>
             )}
             {page === "files" && (
               <Card className="files-panel">
@@ -2410,6 +2695,146 @@ function App() {
         )}
       </Modal>
       <Modal
+        open={linkDialogOpen}
+        titleId="link-dialog-title"
+        className="link-modal"
+        active={!confirm && !pendingConfig}
+        onClose={closeLinkDialog}
+        onExited={() => {
+          setLinkDraft(null);
+          setLinkBaseline("");
+          setLinkSubmitAttempted(false);
+        }}
+      >
+        {linkDraft && (
+          <>
+            <div className="link-modal-header">
+              <div>
+                <div className="eyebrow">QUICK LINK</div>
+                <h2 id="link-dialog-title">
+                  {data.config.links.some((item) => item.id === linkDraft.id)
+                    ? "编辑快捷链接"
+                    : "新增快捷链接"}
+                </h2>
+              </div>
+              <Button
+                icon="close"
+                size="icon"
+                variant="muted-icon"
+                aria-label="关闭弹窗"
+                disabled={busy}
+                onClick={closeLinkDialog}
+              />
+            </div>
+            <form
+              className="link-modal-form"
+              noValidate
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!linkDraft) return;
+                const normalized: Link = {
+                  ...linkDraft,
+                  name: linkDraft.name.trim(),
+                  url: linkDraft.url.trim(),
+                };
+                const check = validateLinkInput(
+                  normalized.name,
+                  normalized.url,
+                );
+                if (check.nameError || check.urlError) {
+                  setLinkSubmitAttempted(true);
+                  return;
+                }
+                if (linkSaveNoop) return;
+                void work(() => saveLink(normalized), "save-link");
+              }}
+            >
+              <label className="field">
+                <span>
+                  名称 <b>*</b>
+                </span>
+                <input
+                  autoFocus
+                  value={linkDraft.name}
+                  placeholder="例如：本地后台"
+                  aria-invalid={showLinkNameError || undefined}
+                  aria-describedby={
+                    showLinkNameError ? "link-name-error" : undefined
+                  }
+                  onChange={(e) =>
+                    setLinkDraft({ ...linkDraft, name: e.target.value })
+                  }
+                />
+              </label>
+              {showLinkNameError && (
+                <p id="link-name-error" className="inline-error">
+                  {linkValidation?.nameError}
+                </p>
+              )}
+              <label className="field">
+                <span>
+                  URL <b>*</b>
+                </span>
+                <input
+                  type="text"
+                  inputMode="url"
+                  value={linkDraft.url}
+                  placeholder="http://localhost:3000 或 https://example.com"
+                  aria-invalid={showLinkUrlError || undefined}
+                  aria-describedby={
+                    showLinkUrlError ? "link-url-error" : undefined
+                  }
+                  onChange={(e) =>
+                    setLinkDraft({ ...linkDraft, url: e.target.value })
+                  }
+                />
+              </label>
+              {showLinkUrlError && (
+                <p id="link-url-error" className="inline-error">
+                  {linkValidation?.urlError}
+                </p>
+              )}
+              {linkValidation?.hasCredentials && !linkValidation.urlError && (
+                <p className="link-modal-warning">
+                  注意：URL 中包含账号密码，将以明文保存在本地 config.json 中。
+                </p>
+              )}
+              <label className="check-field">
+                <input
+                  type="checkbox"
+                  checked={linkDraft.showInTray}
+                  onChange={(e) =>
+                    setLinkDraft({
+                      ...linkDraft,
+                      showInTray: e.target.checked,
+                    })
+                  }
+                />
+                在系统托盘菜单中显示
+              </label>
+              <div className="link-modal-footer">
+                <Button disabled={busy} onClick={closeLinkDialog}>
+                  取消
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  loading={busyAction === "save-link"}
+                  disabled={
+                    busy ||
+                    !desktop ||
+                    !!data.configError ||
+                    (!!existingLink && (!linkDirty || linkSaveNoop))
+                  }
+                >
+                  保存
+                </Button>
+              </div>
+            </form>
+          </>
+        )}
+      </Modal>
+      <Modal
         open={!!pendingConfig}
         titleId="conflict-title"
         onClose={closePendingConfig}
@@ -2444,6 +2869,17 @@ function App() {
                     const task = config.tasks.find((t) => t.id === selected);
                     if (task) loadTask(task);
                     else if (taskDialog) setTaskDialog(null);
+                    if (linkDialogOpen && linkDraft) {
+                      const savedLink = config.links.find(
+                        (item) => item.id === linkDraft.id,
+                      );
+                      if (savedLink) {
+                        setLinkDraft(clone(savedLink));
+                        setLinkBaseline(JSON.stringify(savedLink));
+                      }
+                      setLinkDialogOpen(false);
+                      setLinkSubmitAttempted(false);
+                    }
                     setPendingConfig(null);
                     message.success("已备份磁盘版本并保存配置。");
                   }, "overwrite")
@@ -2465,157 +2901,19 @@ function App() {
         label={contextTask ? `${contextTask.name} 操作菜单` : "任务操作菜单"}
         onClose={() => setTaskContextMenu(null)}
       />
+      <ContextMenu
+        position={
+          contextLink && linkContextMenu
+            ? { x: linkContextMenu.x, y: linkContextMenu.y }
+            : null
+        }
+        items={linkContextMenuItems}
+        label={
+          contextLink ? `${contextLink.name} 操作菜单` : "快捷链接操作菜单"
+        }
+        onClose={() => setLinkContextMenu(null)}
+      />
       <MessageHost />
-    </div>
-  );
-}
-
-function SortableTaskRow({
-  task,
-  root,
-  files,
-  latestRun,
-  activeRun,
-  busy,
-  busyAction,
-  desktop,
-  configError,
-  runtimeError,
-  reorderEnabled,
-  contextOpen,
-  onContextMenu,
-  onKeyDown,
-  onRunAction,
-}: {
-  task: Task;
-  root: string;
-  files: ImportedFile[];
-  latestRun: Run | undefined;
-  activeRun: Run | undefined;
-  busy: boolean;
-  busyAction: string | null;
-  desktop: boolean;
-  configError: string | null;
-  runtimeError: string | null;
-  reorderEnabled: boolean;
-  contextOpen: boolean;
-  onContextMenu: (event: MouseEvent<HTMLDivElement>) => void;
-  onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
-  onRunAction: (action: "start" | "stop") => void;
-}) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id: task.id, disabled: !reorderEnabled });
-  return (
-    <div
-      ref={setNodeRef}
-      className="task-row"
-      role="listitem"
-      data-context-open={contextOpen ? "true" : undefined}
-      data-reorderable={reorderEnabled ? "true" : undefined}
-      data-dragging={isDragging ? "true" : undefined}
-      style={{
-        transform: CSS.Translate.toString(transform),
-        transition,
-      }}
-      onContextMenu={onContextMenu}
-      onKeyDown={onKeyDown}
-    >
-      <div className="task-row-content">
-        <div className="task-row-main">
-          <div className="task-row-top">
-            {reorderEnabled ? (
-              <button
-                type="button"
-                className="task-symbol task-drag-handle"
-                title="拖动调整任务顺序"
-                {...attributes}
-                {...listeners}
-                aria-label={`拖动排序 ${task.name}`}
-              >
-                <Icon
-                  name="terminal"
-                  size={16}
-                  className="task-symbol-icon task-symbol-terminal"
-                />
-                <Icon
-                  name="sort-vertical"
-                  size={16}
-                  className="task-symbol-icon task-symbol-drag"
-                />
-              </button>
-            ) : (
-              <span className="task-symbol">
-                <Icon name="terminal" size={16} />
-              </span>
-            )}
-            <strong>{task.name}</strong>
-          </div>
-          <code>
-            {task.command.mode === "direct"
-              ? task.command.text
-              : task.command.parts
-                  .map((p) => {
-                    if (p.kind !== "file") return p.value;
-                    const found = findImportedFile(root, files, p.file_id);
-                    return found
-                      ? found.name
-                      : p.file_id
-                        ? `${p.file_id}（缺失）`
-                        : "未选择文件";
-                  })
-                  .join(" ")}
-          </code>
-        </div>
-        {task.autoStart && (
-          <span title="任务自动启动" className="auto-mark">
-            A
-          </span>
-        )}
-      </div>
-      <div className="task-row-bottom">
-        <Badge status={latestRun?.status} />
-      </div>
-      <div className="task-row-actions button-row">
-        {activeRun ? (
-          <Button
-            icon="stop"
-            variant="stop"
-            loading={busyAction === `row:${task.id}:stop`}
-            disabled={
-              busy ||
-              !desktop ||
-              activeRun.status === "stopping" ||
-              activeRun.status === "abnormal"
-            }
-            title={
-              activeRun.status === "abnormal"
-                ? "存在异常运行实例，请先核查"
-                : undefined
-            }
-            aria-label={`停止 ${task.name}`}
-            onClick={() => onRunAction("stop")}
-          >
-            {activeRun.status === "stopping" ? "停止中…" : "停止"}
-          </Button>
-        ) : (
-          <Button
-            icon="play"
-            loading={busyAction === `row:${task.id}:start`}
-            disabled={busy || !desktop || !!configError || !!runtimeError}
-            title={!desktop ? "请在桌面应用中使用此功能" : undefined}
-            aria-label={`运行 ${task.name}`}
-            onClick={() => onRunAction("start")}
-          >
-            运行
-          </Button>
-        )}
-      </div>
     </div>
   );
 }

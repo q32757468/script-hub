@@ -674,6 +674,62 @@ nav {
   opacity: 1;
   transform: scale(1);
 }
+.link-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.link-tray-tag {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 2px 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-muted);
+  background: #eef0f6;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.link-row-url {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-muted);
+  font-size: 12px;
+  margin: 5px 0 0;
+}
+.modal.link-modal {
+  width: 520px;
+}
+.link-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.link-modal-header h2 {
+  margin-bottom: 0;
+}
+.link-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.link-modal-form .inline-error {
+  margin: -6px 0 0;
+}
+.link-modal-warning {
+  margin: -4px 0 0;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.link-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
 .task-row[data-dragging="true"] {
   position: relative;
   z-index: 2;

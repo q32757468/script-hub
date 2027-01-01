@@ -14,10 +14,17 @@ export type Task = {
   autoStart: boolean;
 };
 export type ImportedFile = { id: string; name: string };
+export type Link = {
+  id: string;
+  name: string;
+  url: string;
+  showInTray: boolean;
+};
 export type Config = {
   version: number;
   settings: { launchAtLogin: boolean; lightweightMode: boolean };
   tasks: Task[];
+  links: Link[];
 };
 export type Preview = {
   command: string;
@@ -89,19 +96,96 @@ export function variableNames(task: Task): string[] {
   }
   return [...names].sort();
 }
+export function reorderItems<T extends { id: string }>(
+  items: T[],
+  activeId: string,
+  overId: string,
+): T[] {
+  if (activeId === overId) return items;
+  const from = items.findIndex((item) => item.id === activeId);
+  const to = items.findIndex((item) => item.id === overId);
+  if (from < 0 || to < 0) return items;
+  const next = [...items];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+
 export function reorderTasks(
   tasks: Task[],
   activeId: string,
   overId: string,
 ): Task[] {
-  if (activeId === overId) return tasks;
-  const from = tasks.findIndex((t) => t.id === activeId);
-  const to = tasks.findIndex((t) => t.id === overId);
-  if (from < 0 || to < 0) return tasks;
-  const next = [...tasks];
-  const [moved] = next.splice(from, 1);
-  next.splice(to, 0, moved);
-  return next;
+  return reorderItems(tasks, activeId, overId);
+}
+
+export function reorderLinks(
+  links: Link[],
+  activeId: string,
+  overId: string,
+): Link[] {
+  return reorderItems(links, activeId, overId);
+}
+
+const RESERVED_TAURI_HOSTS = [
+  "tauri.localhost",
+  "ipc.localhost",
+  "asset.localhost",
+];
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+export function isReservedTauriHost(host: string): boolean {
+  const normalized = host.replace(/\.+$/, "").toLowerCase();
+  return RESERVED_TAURI_HOSTS.some(
+    (reserved) =>
+      normalized === reserved || normalized.endsWith(`.${reserved}`),
+  );
+}
+
+export function validateLinkInput(
+  name: string,
+  rawUrl: string,
+): {
+  nameError: string | null;
+  urlError: string | null;
+  hasCredentials: boolean;
+} {
+  const trimmedName = name.trim();
+  let nameError: string | null = null;
+  if (!trimmedName) nameError = "请输入链接名称";
+  else if (hasControlChar(name)) nameError = "链接名称不能包含控制字符";
+
+  const trimmedUrl = rawUrl.trim();
+  let urlError: string | null = null;
+  let hasCredentials = false;
+  if (!trimmedUrl) {
+    urlError = "请输入链接 URL";
+  } else if (hasControlChar(trimmedUrl)) {
+    urlError = "URL 不能包含控制字符";
+  } else {
+    try {
+      const parsed = new URL(trimmedUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        urlError = "仅支持 http:// 或 https:// 协议";
+      } else if (!parsed.hostname) {
+        urlError = "URL 缺少有效主机名";
+      } else if (isReservedTauriHost(parsed.hostname)) {
+        urlError = "不能指向应用内部保留地址";
+      } else {
+        hasCredentials = Boolean(parsed.username || parsed.password);
+      }
+    } catch {
+      urlError = "URL 格式无效，请填写完整的 http:// 或 https:// 地址";
+    }
+  }
+  return { nameError, urlError, hasCredentials };
 }
 
 export function normalizeTask(task: Task): Task {
